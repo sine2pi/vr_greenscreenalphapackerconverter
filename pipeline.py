@@ -56,8 +56,10 @@ def have(a):
 
 def aorb(a, b):
     return a if have(a) else b
+
 def aborc(a, b, c):
     return aorb(a, aorb(b, c))
+
 def abcord(a, b, c, d):
     return aorb(a, aborc(b, c, d))
 
@@ -72,27 +74,27 @@ def check_vfr(video_path: str, max_packets_to_read: int = 500) -> bool:
         video_path
     ]
     
-    try:
-        result = subprocess.run(cmd, capture_output=True, text=True, check=True)
-        data = json.loads(result.stdout)
-        packets = data.get('packets', [])
-        if len(packets) < 10:
-            return False  
-            
-        durations = [p.get('duration') for p in packets if p.get('duration') is not None]
-        valid_durations = [int(d) for d in durations if str(d).isdigit()]
-        if not valid_durations:
-            return False
-            
-        first_duration = valid_durations[0]
-        for d in valid_durations[1:]:
-            if d != first_duration:
-                return True  
+    result = subprocess.run(cmd, capture_output=True, text=True, check=True)
+    data = json.loads(result.stdout)
+    packets = data.get('packets', [])
+    
+    if len(packets) < 10:
         return False  
         
-    except Exception:
-        return False  
-
+    durations = [p.get('duration') for p in packets if p.get('duration') is not None]
+    valid_durations = [int(d) for d in durations if str(d).isdigit()]
+    
+    if not valid_durations:
+        return False
+        
+    first_duration = valid_durations[0]
+    
+    for d in valid_durations[1:]:
+        if d != first_duration:
+            return True  
+            
+    return False  
+        
 def normalize_fps(fps: float) -> float:
     rounded = round(fps, 2)
     if abs(rounded - round(rounded)) < 0.05:
@@ -103,32 +105,25 @@ def normalize_fps(fps: float) -> float:
 def _input_videos(input_path: str) -> List[Path]:
     path = Path(input_path).expanduser().resolve()
 
-    if not path.exists():
-        raise FileNotFoundError(f'Input path not found: {input_path}')
-
     if path.is_file():
-        if path.suffix.lower() not in VIDEO_EXTENSIONS:
-            raise RuntimeError(f'Unsupported video file: {path}')
         return [path]
-
-    if not path.is_dir():
-        raise RuntimeError(f'Input path is not a file or folder: {input_path}')
 
     videos = sorted(
         p.resolve() for p in path.rglob('*')
         if p.is_file() and p.suffix.lower() in VIDEO_EXTENSIONS)
 
-    if not videos:
-        raise RuntimeError(f'No supported video files found in folder: {input_path}')
     return videos
 
 def timestamp(ts: str) -> float:
     ts = ts.strip()
     parts = ts.split(':')
+    
     if len(parts) == 3:
         return int(parts[0]) * 3600 + int(parts[1]) * 60 + float(parts[2])
+    
     elif len(parts) == 2:
         return int(parts[0]) * 60 + float(parts[1])
+    
     return float(parts[0])
 
 def format_timestamp(seconds: float) -> str:
@@ -174,16 +169,19 @@ def encoder_args(data=None, audio: bool = True) -> list[str]:
     ]
 
 def ffmpeg_progress(cmd: list[str], progress_prefix: str = "", cwd: str | None = None) -> tuple[int, str]:
+    
     process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=cwd)
     stderr_lines = []
+    
     for line in process.stderr:
         stderr_lines.append(line)
+        
     process.wait()
-
     return process.returncode, "".join(stderr_lines)
 
 @functools.lru_cache(maxsize=256)
 def info(path, ffprobe_bin=FFPROBE_BIN):
+    
     metadata = {}
     cmd_stream = [ffprobe_bin, '-v', 'quiet', '-print_format', 'json', '-show_streams', '-select_streams', 'v:0', path]
     res_stream = subprocess.run(cmd_stream, capture_output=True, text=True)
@@ -218,6 +216,7 @@ def info(path, ffprobe_bin=FFPROBE_BIN):
         'fps': fps,
         'frames': frames,
     })
+    
     return metadata
 
 def norm_video(source_video, w = None, h = None, fps = None, progress_prefix: str = "[normalize] ", video_args = None) -> str:
@@ -246,15 +245,6 @@ def norm_video(source_video, w = None, h = None, fps = None, progress_prefix: st
     ]
 
     rc, stderr_text = ffmpeg_progress(cmd, progress_prefix=progress_prefix)
-
-    if rc != 0:
-        raise RuntimeError(
-            "Input normalization failed.\n\nFFmpeg tail:\n"
-            + ''.join(stderr_text.splitlines(True)[-40:])
-        )
-
-    if not os.path.exists(output_video):
-        raise RuntimeError(f"Normalized video not created: {output_video}")
 
     return output_video
 
@@ -301,15 +291,6 @@ def cfr_video(source_video, args) -> str:
 
     rc, stderr_text = ffmpeg_progress(cmd, progress_prefix = "[cfr]")
 
-    if rc != 0:
-        raise RuntimeError(
-            "CFR conversion failed.\n\nFFmpeg tail:\n"
-            + ''.join(stderr_text.splitlines(True)[-40:])
-        )
-
-    if not os.path.exists(output_video):
-        raise RuntimeError(f"CFR video not created: {output_video}")
-
     return output_video
 
 def resize_video(source_video, output_video, progress_prefix: str = "[resize] ") -> str:
@@ -328,15 +309,6 @@ def resize_video(source_video, output_video, progress_prefix: str = "[resize] ")
     ]
 
     rc, stderr_text = ffmpeg_progress(cmd, progress_prefix=progress_prefix)
-
-    if rc != 0:
-        raise RuntimeError(
-            "Video resize failed.\n\nFFmpeg tail:\n"
-            + ''.join(stderr_text.splitlines(True)[-40:])
-        )
-
-    if not os.path.exists(output_video):
-        raise RuntimeError(f"Resized video not created: {output_video}")
 
     return output_video
 
@@ -376,12 +348,11 @@ def concat_video(video_list: list[str], output_path: str, fps: float | None = No
     rel_vid = []
 
     for video in abs_vid:
-        if not os.path.exists(video):
-            raise RuntimeError(f"File missing: {video}")
         rel_vid.append(os.path.relpath(video, common_dir).replace('\\', '/'))
 
     rel_output = os.path.relpath(abs_output, common_dir).replace('\\', '/')
     concat_file = os.path.join(common_dir, "_concat_list.txt")
+    
     with open(concat_file, 'w', encoding='utf-8') as f:
         for rel in rel_vid:
             f.write(f"file '{rel}'\n")
@@ -423,12 +394,6 @@ def concat_video(video_list: list[str], output_path: str, fps: float | None = No
 
         rc, stderr_text = ffmpeg_progress(cmd_script, cwd=common_dir)
 
-    if rc != 0:
-        tail = ''.join(stderr_text.splitlines(True)[-60:])
-        raise RuntimeError(f"FFmpeg concatenation failed.\n\nFFmpeg tail:\n{tail}")
-        
-    if not os.path.exists(abs_output):
-        raise RuntimeError(f"Concat output not created: {output_path}")
     if os.path.exists(filter_file):
         os.remove(filter_file)
     if os.path.exists(concat_file):
@@ -437,11 +402,13 @@ def concat_video(video_list: list[str], output_path: str, fps: float | None = No
     return output_path
 
 def eye_frames(video_path: str, timestamps: list[float], output_dir: str, height: int) -> list[str]:
+    
     data = info(video_path)
     enc = encoder_args(data)
     output_paths = []
     eye_size = height
     crop_filter = f"crop={eye_size}:{eye_size}:0:0"
+    
     for ts in timestamps:
         out_path = os.path.join(output_dir, f"frame_{ts:.0f}s.png")
 
@@ -926,6 +893,7 @@ def pack_video(
 
     if synced_tmp and os.path.exists(synced_tmp):
         os.remove(synced_tmp)
+        
     print(f"Alpha packed: {output_path}")
     return output_path
 
@@ -993,22 +961,12 @@ def alpha_decomp(
 ) -> tuple[str, str]:
 
     packed_path = Path(packed_video).expanduser().resolve()
-    if not packed_path.exists():
-        raise FileNotFoundError(f'Packed video not found: {packed_video}')
-    if packed_path.suffix.lower() not in VIDEO_EXTENSIONS:
-        raise RuntimeError(f'Unsupported video file: {packed_video}')
-
     data = info(str(packed_path))
     enc = encoder_args(data)
     eye_size = data['height']
     overlay_size = int(data['height'] * 0.4)
     overlay_size = (overlay_size // 4) * 4
     half_overlay = overlay_size // 2
-
-    if overlay_size <= 0 or half_overlay <= 0:
-        raise RuntimeError(f'Packed video is too small to decode alpha payload: {data["width"]}x{data["height"]}')
-    if data['width'] < overlay_size or data['height'] < overlay_size:
-        raise RuntimeError(f'Packed video dimensions are invalid for alpha payload decode: {data["width"]}x{data["height"]}')
 
     default_video_out, default_mask_out = _decomp_paths(packed_path)
     video_out = Path(video_output).expanduser().resolve() if video_output else default_video_out
@@ -1023,10 +981,6 @@ def alpha_decomp(
 
     if cleanup_mask_path is not None:
         cleanup_mask = Path(cleanup_mask_path).expanduser().resolve()
-        if not cleanup_mask.exists():
-            raise FileNotFoundError(f'Decompose cleanup mask not found: {cleanup_mask_path}')
-        if cleanup_mask.suffix.lower() != '.png':
-            raise RuntimeError(f'Decompose cleanup mask must be a PNG image: {cleanup_mask_path}')
 
         clean_filter = (
             "[1:v]format=rgba[mask_src];"
@@ -1052,12 +1006,6 @@ def alpha_decomp(
         ]
 
     copy_rc, copy_stderr = ffmpeg_progress(copy_cmd, progress_prefix=f"{progress_prefix}[VIDEO] ")
-    if copy_rc != 0:
-        raise RuntimeError(
-            "Video extraction failed.\n\nFFmpeg tail:\n"
-            + ''.join(copy_stderr.splitlines(True)[-40:])
-        )
-
     center_x = (data['width'] - overlay_size) // 2
     right_eye_x = data['width'] - eye_size
 
@@ -1096,11 +1044,6 @@ def alpha_decomp(
     ]
 
     mask_rc, mask_stderr = ffmpeg_progress(mask_cmd, progress_prefix=f"{progress_prefix}[MASK] ")
-    if mask_rc != 0:
-        raise RuntimeError(
-            "Mask extraction failed.\n\nFFmpeg tail:\n"
-            + ''.join(mask_stderr.splitlines(True)[-40:])
-        )
 
     print(f"Decomposed video: {video_out}")
     print(f"Decomposed mask: {mask_out}")
@@ -1122,6 +1065,7 @@ def decompose_alpha(input_path: str, cleanup_mask_path: str | None = None) -> in
     print('=' * 60)
     print('Alpha decomposition complete')
     print('=' * 60)
+    
     for packed_video, video_out, mask_out in outputs:
         print(f"{packed_video} -> {video_out}")
         print(f"{packed_video} -> {mask_out}")
@@ -1132,8 +1076,8 @@ def sync_mask_to_video(mask_path: str, fps: float, frame_offset: int = 0) -> str
 
     data = info(mask_path)
     enc = encoder_args(data)
-
     frame_duration = abs(frame_offset) / fps
+    
     if frame_offset > 0:
         vf = f"trim=start={frame_duration},setpts=PTS-STARTPTS"
     elif frame_offset < 0:
@@ -1178,19 +1122,16 @@ def fisheye180(input_video: str, flag=False) -> str:
         f'[right_src]crop=iw/2:ih:iw/2:0,v360=input=hequirect:output=fisheye:iv_fov=180:ih_fov=180:v_fov=180:h_fov=180:w={eye_w}:h={target_h}[right]',
         f'[left][right]hstack,scale=w={target_w}:h={target_h}:flags=bilinear[stacked]',
     ]
+    
     mask_png = 'assets/black_mask.png'
+    
     if mask_png is not None:
         mask_png = str(Path(mask_png).expanduser().resolve())
-        if not os.path.exists(mask_png):
-            raise FileNotFoundError(f'Fisheye mask not found: {mask_png}')
-        if Path(mask_png).suffix.lower() != '.png':
-            raise RuntimeError(f'Fisheye mask must be a PNG image: {mask_png}')
 
         filter_parts.extend([
             '[1:v]format=rgba[mask_src]',
             '[mask_src][stacked]scale2ref[mask][stacked_ref]',
-            '[stacked_ref][mask]overlay=0:0:format=auto[out]',
-        ])
+            '[stacked_ref][mask]overlay=0:0:format=auto[out]'])
     else:
         filter_parts.append('[stacked]copy[out]')
 
@@ -1214,9 +1155,6 @@ def fisheye180(input_video: str, flag=False) -> str:
 
     rc, _ = ffmpeg_progress(cmd)
 
-    if rc != 0:
-        raise RuntimeError(f'FFmpeg failed with exit code {rc}')
-
     print(f'FISHEYE180 output: {output_video}')
     return output_video
 
@@ -1234,6 +1172,7 @@ def run_fisheye180_mode(input_path: str, flag: bool = False) -> int:
     print('=' * 60)
     print('FISHEYE180 conversion complete')
     print('=' * 60)
+    
     for output_path in outputs:
         print(output_path)
 
@@ -1254,10 +1193,11 @@ def video_frames(frame_root, max_size):
         stream = json.loads(result.stdout)['streams'][0]
         width = int(stream['width'])
         height = int(stream['height'])
-
         frame_rate = stream.get('avg_frame_rate')
+        
         if not frame_rate or frame_rate == '0/0':
             frame_rate = stream.get('r_frame_rate')
+            
         num, _, den = frame_rate.partition('/')
         den = den or '1'
         fps = float(num) / float(den) if float(den) != 0 else float(num)
@@ -1275,9 +1215,6 @@ def video_frames(frame_root, max_size):
         '-c:v', 'hevc_nvenc', '-profile:v', 'main', '-pix_fmt', 'yuv420p', '-tag:v', 'hvc1', '-g', '20', '-b:v', '50M', '-c:a', 'aac', '-b:a', '256k', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-fps_mode', 'cfr', '-r', str(fps), '-movflags', '+faststart+write_colr+use_metadata_tags', '-metadata:s:v:0', 'stereo_mode=left_right', '-color_trc', 'bt709'])
 
         process = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        if process.returncode != 0:
-            raise RuntimeError(f"Frame extraction failed: {process.stderr.decode(errors='ignore')}")
-
         frame_size = width * height * 3
         raw = process.stdout
         num_frames = len(raw) // frame_size
@@ -1387,6 +1324,7 @@ class sam3_video_inference:
         return outputs
 
     def abs_to_rel_coords(self, coords=None, IMG_WIDTH=None, IMG_HEIGHT=None, coord_type="box"):
+        
         if coord_type == "point":
             return [[x / IMG_WIDTH, y / IMG_HEIGHT] for x, y in coords]
         elif coord_type == "box":
@@ -1395,7 +1333,9 @@ class sam3_video_inference:
             raise ValueError(f"Unknown coord_type: {coord_type}")
 
     def track(self, video_path = None, remove = False, sub_box = False, add_point = 0, warp=False):
+        
         predictor, video_path, prompt, show_plots, add_box, sub_box = self.predictor, self.video_path, self.video_args.prompt, self.video_args.show_plots, self.video_args.add_box, self.video_args.sub_box
+        
         if video_path is None:
             video_path = self.video_path
 
@@ -1467,6 +1407,7 @@ class sam3_video_inference:
             outputs_per_frame = prepare_masks_for_visualization({frame_idx: out})
             vis_frame_stride = 2
             plt.close("all")
+            
             for frame_idx in range(0, len(outputs_per_frame), vis_frame_stride):
                 visualize_formatted_frame_output(
                     frame_idx,
@@ -1489,11 +1430,12 @@ class sam3_video_inference:
 def sam3_video(frames_dir, video_args) -> None:
 
     sam3_height = video_args.sam3_height
+    
     if sam3_height < 1008:
         sam3_height = 1008
+        
     chunk_size = video_args.sam3_chunk
-    if chunk_size < 1:
-        raise ValueError("--sam3-chunk must be >= 1")
+    
     folder = Path(frames_dir)
     image_files = list(folder.glob("*.png")) + list(folder.glob("*.jpg"))
     image_files = [f for f in image_files if "_mask" not in f.stem]
@@ -1546,9 +1488,6 @@ def sam3_video(frames_dir, video_args) -> None:
                 masks = (outputs or {}).get("out_binary_masks")
                 scores = (outputs or {}).get("out_probs")
 
-                if masks is None:
-                    raise RuntimeError(f"SAM3 returned no masks for {image_files[i].name}")
-
                 if isinstance(scores, torch.Tensor):
                     scores = scores.cpu().numpy()
                 else:
@@ -1600,7 +1539,9 @@ def fill_soft(
 ):
     if not soft_masks:
         return soft_masks, 0
+        
     valid_idx = [i for i, ok in enumerate(valid_flags) if ok]
+    
     if not valid_idx:
         return [m.copy() for m in soft_masks], 0
 
@@ -1694,48 +1635,61 @@ def _update_status(op_num: int, total_ops: int, label: str, duration: float) -> 
 
 @functools.lru_cache(maxsize=2)
 def _load_matanyone_runtime(version: str = 'v2'):
+   
     version = str(version).lower()
     
     if version == 'v1':
         matanyone_root = Path(__file__).resolve().parent / 'MatAnyone'
         matanyone_root_str = str(matanyone_root)
+        
         if matanyone_root_str not in sys.path:
             sys.path.insert(0, matanyone_root_str)
+            
         from MatAnyone.matanyone.inference.inference_core import InferenceCore
         from MatAnyone.matanyone.utils.get_default_model import get_matanyone_model
         from MatAnyone.matanyone.utils.device import get_default_device
+        
         device = get_default_device()
         pretrain_model_url = MATANYONE_V1
         model_dir = matanyone_root / 'pretrained_models'
         model_dir.mkdir(parents=True, exist_ok=True)
         ckpt_path = model_dir / 'matanyone.pth'
+        
         if not ckpt_path.exists():
             sys.stderr.write(" Downloading MatAnyone v1 weights...\n")
             sys.stderr.flush()
             torch.hub.download_url_to_file(pretrain_model_url, str(ckpt_path), progress=False)
+            
         model = get_matanyone_model(str(ckpt_path), device)
+        
         return model, device, InferenceCore, 'v1'
 
     if version == 'v2':
+        
         matanyone_root = Path(__file__).resolve().parent / 'MatAnyone2'
         matanyone_root_str = str(matanyone_root)
+        
         if matanyone_root_str not in sys.path:
             sys.path.insert(0, matanyone_root_str)
+            
         from MatAnyone2.matanyone2.inference.inference_core import InferenceCore
         from MatAnyone2.matanyone2.utils.get_default_model import get_matanyone2_model
         from MatAnyone2.matanyone2.utils.device import get_default_device
+        
         device = get_default_device()
         pretrain_model_url = MATANYONE_V2
         model_dir = matanyone_root / 'pretrained_models'
         model_dir.mkdir(parents=True, exist_ok=True)
         ckpt_path = model_dir / 'matanyone2.pth'
+        
         if not ckpt_path.exists():
             sys.stderr.write(" Downloading MatAnyone2 weights...\n")
             sys.stderr.flush()
             torch.hub.download_url_to_file(pretrain_model_url, str(ckpt_path), progress=False)
+            
         model = get_matanyone2_model(str(ckpt_path), device)
+        
         return model, device, InferenceCore, 'v2'
-    raise ValueError(f"Unsupported MatAnyone version: {version}")
 
 def _config_overrides(matanyone_model, job: dict, *, verbose: bool = False) -> None:
 
@@ -1748,15 +1702,20 @@ def _config_overrides(matanyone_model, job: dict, *, verbose: bool = False) -> N
         return
 
     with open_dict(cfg):
+        
         if mem_every is not None:
             cfg.mem_every = int(mem_every)
+            
         if use_long_term is not None:
             cfg.use_long_term = bool(use_long_term)
+            
         if max_mem_frames is not None:
             max_mem_frames = int(max_mem_frames)
             cfg.max_mem_frames = max_mem_frames
+            
             if cfg.long_term.min_mem_frames > max_mem_frames:
                 cfg.long_term.min_mem_frames = max_mem_frames
+                
             cfg.long_term.max_mem_frames = max_mem_frames
 
     if verbose:
@@ -1804,6 +1763,7 @@ def gen_erosion(alpha: torch.Tensor, min_kernel_size: int, max_kernel_size: int)
     return (eroded[0, 0, :alpha.shape[-2], :alpha.shape[-1]] == kernel.sum()).to(alpha.dtype) * 255
 
 def _matanyone_process_segment(matanyone_model, device, inference_core, job, video_args, data, save_image=False) -> str:
+    
     n_warmup = video_args.warmup
     input_path = job['input_path']
     mask_path = job['mask_path']
@@ -1822,8 +1782,8 @@ def _matanyone_process_segment(matanyone_model, device, inference_core, job, vid
     repeated_frames = frames[0].unsqueeze(0).repeat(n_warmup, 1, 1, 1)
     frames = torch.cat([repeated_frames, frames], dim=0).float()
     length += n_warmup
-
     os.makedirs(output_path, exist_ok=True)
+    
     if suffix:
         video_name = f"{video_name}_{suffix}"
 
@@ -1838,10 +1798,12 @@ def _matanyone_process_segment(matanyone_model, device, inference_core, job, vid
 
     if r_dilate > 0:
         mask = gen_dilate(mask, r_dilate, r_dilate)
+        
     if r_erode > 0:
         mask = gen_erosion(mask, r_erode, r_erode)
 
     frame_size = frames.shape[-2:]
+    
     if mask.shape != frame_size:
         if max_size > 0:
             mask = F.interpolate(
@@ -1880,6 +1842,7 @@ def _matanyone_process_segment(matanyone_model, device, inference_core, job, vid
  
     if first_frame.ndim == 3:
         first_frame = first_frame.squeeze(0)
+        
     height, width = first_frame.shape
 
     cmd = [
@@ -1914,12 +1877,15 @@ def matanyone_inference(jobs: list[dict], on_segment_done, video_args, data: dic
         return completed_paths
 
     version = str(remaining_jobs[0].get('matanyone_version', 'v2')).lower()
+    
     for job in remaining_jobs:
         job_version = str(job.get('matanyone_version', version)).lower()
+        
         if job_version != version:
             raise RuntimeError(f"Mixed MatAnyone versions in one batch are not supported: {version} vs {job_version}")
 
     matanyone_model, device, inference_core, loaded_version = _load_matanyone_runtime(version)
+    
     if loaded_version != version:
         raise RuntimeError(f"Loaded model version mismatch: expected {version}, got {loaded_version}")
 
@@ -1998,10 +1964,9 @@ def matanyone(
         })
 
     for seg in mask_segments:
+        
         if video_args.sbs or not seg.left_mask_path or not seg.right_mask_path:
             sbs_video = str(segments_dir / f'seg{seg.index:02d}_sbs.mp4')
-            if not seg.sbs_mask_path:
-                raise RuntimeError(f'Segment {seg.index} is missing its SBS mask')
             add_job(seg, 'sbs', sbs_video, seg.sbs_mask_path)
         else:
             seg_left_video = str(segments_dir / f'seg{seg.index:02d}_left.mp4')
@@ -2023,30 +1988,25 @@ def matanyone(
 
     for seg in mask_segments:
         outputs = outputs_by_segment.get(seg.index, {})
+        
         if 'sbs' in outputs:
             seg.video_path = outputs['sbs']
-        elif 'left' in outputs and 'right' in outputs:
+        else:
+            'left' in outputs and 'right' in outputs:
             stereo_output = str(segments_dir / f'seg{seg.index:02d}_stereo.mp4')
             seg.video_path = stereo_video(outputs['left'], outputs['right'], stereo_output)
-        else:
-            raise RuntimeError(f'Could not find generated masks for segment {seg.index}')
+
 
     return segments
 
 def _input_videos(input_path: str) -> List[Path]:
+    
     path = Path(input_path).expanduser().resolve()
-    if not path.exists():
-        raise FileNotFoundError(f'Input path not found: {input_path}')
+
     if path.is_file():
-        if path.suffix.lower() not in VIDEO_EXTENSIONS:
-            raise RuntimeError(f'Unsupported video file: {path}')
         return [path]
-    if not path.is_dir():
-        raise RuntimeError(f'Input path is not a file or folder: {input_path}')
-    videos = sorted(p.resolve() for p in path.rglob('*') if p.is_file() and p.suffix.lower() in VIDEO_EXTENSIONS)
-    if not videos:
-        raise RuntimeError(f'No supported video files found in folder: {input_path}')
-    return videos
+
+    return sorted(p.resolve() for p in path.rglob('*') if p.is_file() and p.suffix.lower() in VIDEO_EXTENSIONS)
 
 def process_video(video_path, args: argparse.Namespace, temp_root: Path) -> str:
     
@@ -2188,10 +2148,6 @@ def extract_segments(
             data: dict,
 
 ) -> List[SegmentInfo]:
-
-    # for seg in segments:
-    #     dur = seg.end_time - seg.start_time
-    # print(f'Total: {len(segments)} segments')
 
     for i, seg in enumerate(mask_segments) if video_args.debug is None else enumerate(mask_segments[:video_args.debug]):
         
