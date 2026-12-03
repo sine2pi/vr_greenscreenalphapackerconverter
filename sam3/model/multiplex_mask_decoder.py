@@ -4,14 +4,12 @@
 # This source code is licensed under the license found in the
 # LICENSE file in the root directory of this source tree.
 
-
 from typing import List, Optional, Type
 
 import torch
 from sam3.sam.common import LayerNorm2d
 from torch import nn
 from torch.nn import functional as F
-
 
 class MultiplexMaskDecoder(nn.Module):
     def __init__(
@@ -26,7 +24,7 @@ class MultiplexMaskDecoder(nn.Module):
         iou_head_hidden_dim: int = 256,
         use_high_res_features: bool = False,
         iou_prediction_use_sigmoid: bool = False,
-        dynamic_multimask_via_stability=False,
+        dynamic_multimask_via_stability=True,
         dynamic_multimask_stability_delta=0.05,
         dynamic_multimask_stability_thresh=0.98,
         pred_obj_scores: bool = False,
@@ -441,7 +439,6 @@ class MultiplexMaskDecoder(nn.Module):
         iou_scores_out = iou_scores_out.unflatten(0, (B, M))
 
         return mask_logits_out, iou_scores_out
-
 
 # Lightly adapted from
 # https://github.com/facebookresearch/MaskFormer/blob/main/mask_former/modeling/transformer/transformer_predictor.py # noqa

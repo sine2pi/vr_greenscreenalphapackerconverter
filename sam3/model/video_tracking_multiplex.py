@@ -270,13 +270,13 @@ class VideoTrackingMultiplex(nn.Module):
         interactive_sam_mask_decoder_extra_args = deepcopy(sam_mask_decoder_extra_args)
         if sam_mask_decoder_extra_args is not None:
             dynamic_multimask_via_stability = sam_mask_decoder_extra_args.get(
-                "dynamic_multimask_via_stability", False
+                "dynamic_multimask_via_stability", True
             )
-            if dynamic_multimask_via_stability:
-                sam_mask_decoder_extra_args["dynamic_multimask_via_stability"] = False
-                print(
-                    "dynamic_multimask_via_stability is reset to False in the multiplex model"
-                )
+            # if dynamic_multimask_via_stability:
+            #     sam_mask_decoder_extra_args["dynamic_multimask_via_stability"] = False
+            #     print(
+            #         "dynamic_multimask_via_stability is reset to False in the multiplex model"
+            #     )
 
         # Part 1: the image backbone
         self.backbone = backbone
