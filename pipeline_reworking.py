@@ -1063,7 +1063,7 @@ class sam3_video_inference:
     def propagate_in_video(self, predictor=None, session_id=None, max_frame_num_to_track=None):
 
         print()
-        print(f"Sam3 inference. ... ♩ ♪ ♫ ♬")
+        print(f"Sam3 inference.")
         print(f"Prompt: {self.video_args.prompt}")
         print(f"Add box: {self.video_args.add_box}")
         print(f"Sub box: {self.video_args.sub_box}")
@@ -1911,7 +1911,7 @@ def matanyone(
 ):
 
     print()
-    print(f"MatAnyone inference. ... ♩ ♪ ♫ ♬")
+    print(f"MatAnyone inference.")
     print(f"MatAnyone model: {video_args.matanyone_version}")
 
     global _matanyone_is_first_status
