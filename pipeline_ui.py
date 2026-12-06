@@ -28,6 +28,7 @@ class PipelineApp:
         self.segment_length_var = tk.StringVar(value="1")
         self.segment_frames_var = tk.StringVar()
         self.debug_var = tk.StringVar()
+        self.ignore_top_var = tk.StringVar(value="0.0")
         self.ignore_bottom_var = tk.StringVar(value="0.0")
         self.ignore_left_var = tk.StringVar(value="0.0")
         self.ignore_right_var = tk.StringVar(value="0.0")
@@ -141,7 +142,7 @@ class PipelineApp:
         segment_row.pack(fill="x", pady=2)
         self._label_entry(segment_row, "Segment seconds:", self.segment_length_var, 8)
         self._label_entry(segment_row, "Segment frames (optional):", self.segment_frames_var, 8)
-        self._label_entry(segment_row, "Debug segments (optional):", self.debug_var, 8)
+        self._label_entry(segment_row, "Debug seconds (optional):", self.debug_var, 8)
         ttk.Checkbutton(
             model_group,
             text="Split on keyframes (overrides segment seconds/frames)",
@@ -153,6 +154,7 @@ class PipelineApp:
         ignore_group.pack(fill="x", pady=4)
         ignore_row = ttk.Frame(ignore_group)
         ignore_row.pack(fill="x")
+        self._label_entry(ignore_row, "Top fraction (0-1):", self.ignore_top_var, 8)
         self._label_entry(ignore_row, "Bottom fraction (0-1):", self.ignore_bottom_var, 8)
         self._label_entry(ignore_row, "Left fraction (0-1):", self.ignore_left_var, 8)
         self._label_entry(ignore_row, "Right fraction (0-1):", self.ignore_right_var, 8)
@@ -219,6 +221,7 @@ class PipelineApp:
             self.segment_length_var,
             self.segment_frames_var,
             self.debug_var,
+            self.ignore_top_var,
             self.ignore_bottom_var,
             self.ignore_left_var,
             self.ignore_right_var,
@@ -254,7 +257,7 @@ class PipelineApp:
 
         for flag, raw, label in (
             ("--segment-frames", self.segment_frames_var.get(), "Segment frames"),
-            ("--debug", self.debug_var.get(), "Debug segments"),
+            ("--debug", self.debug_var.get(), "Debug seconds"),
         ):
             if raw.strip():
                 value = self._parse_number(raw, int, 1, label, validate)
@@ -262,6 +265,7 @@ class PipelineApp:
                     command.extend([flag, str(value)])
 
         for flag, raw, label in (
+            ("--ignore-top", self.ignore_top_var.get(), "Top fraction"),
             ("--ignore-bottom", self.ignore_bottom_var.get(), "Bottom fraction"),
             ("--ignore-left", self.ignore_left_var.get(), "Left fraction"),
             ("--ignore-right", self.ignore_right_var.get(), "Right fraction"),
