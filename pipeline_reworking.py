@@ -1,7 +1,5 @@
-import sys, functools, time, tqdm, random, shutil, gc, os, torch, cv2, numpy as np, glob, matplotlib.pyplot as plt, torch.nn.functional as F, argparse, re, subprocess, json, threading
+import sys, functools, time, tqdm, random, shutil, gc, os, torch, cv2, numpy as np, glob, matplotlib.pyplot as plt, torch.nn.functional as F, argparse, re, subprocess, json
 from PIL import Image, ImageDraw, ImageFilter
-import tempfile
-from tempfile import TemporaryDirectory
 from pathlib import Path
 from typing import List
 from omegaconf import open_dict
@@ -497,6 +495,14 @@ def overlay_path(source_video: str, output_path: str) -> str:
     
     return str(target_path.with_suffix('.mp4'))
 
+def _output_duration(data: dict, video_args: argparse.Namespace | None) -> float:
+    if video_args is None:
+        return data["duration"]
+    debug_duration = getattr(video_args, 'debug_duration', None)
+    if debug_duration is not None:
+        return debug_duration
+    return video_args.debug if video_args.debug is not None else data["duration"]
+
 def mask_overlay(source_video: str, mask_video: str, output_path: str, background_color: str = '0x00ff00', video_args: argparse.Namespace = None, data: dict = None) -> str:
 
     resolved_path = overlay_path(source_video, output_path)
@@ -505,7 +511,7 @@ def mask_overlay(source_video: str, mask_video: str, output_path: str, backgroun
     if data is None:
         data = info(source_video)
 
-    duration = data["duration"] if video_args.debug is None else video_args.debug
+    duration = _output_duration(data, video_args)
 
     os.makedirs(os.path.dirname(os.path.abspath(resolved_path)) or '.', exist_ok=True)
 
@@ -751,7 +757,7 @@ def pack_video(
     ]
 
     filter_complex = ";".join(filter_parts)
-    duration = data["duration"] if video_args.debug is None else video_args.debug
+    duration = _output_duration(data, video_args)
 
     final_encode(
         ["-i", video_path, "-i", actual_mask, "-loop", "1", "-i", circle_mask, *extra_inputs],
@@ -1042,11 +1048,11 @@ class sam3_video_inference:
             bpe_path = bpe_path,
             version = video_args.model,
             compile = False,
-            warm_up = True,
+            warm_up = False,
             max_num_objects = 1,
             multiplex_count = 16,
             use_fa3 = False,
-            use_rope_real = False,
+            use_rope_real = True,
             async_loading_frames = False,
             num_obj_for_compile=1,
             apply_temporal_disambiguation=True,
@@ -1091,7 +1097,7 @@ class sam3_video_inference:
     def _ignore_fracs(self):
         fracs = {}
 
-        for side in ("bottom", "left", "right"):
+        for side in ("top", "bottom", "left", "right"):
             frac = float(getattr(self.video_args, f"ignore_{side}", 0.0) or 0.0)
 
             if not 0.0 <= frac < 1.0:
@@ -1100,6 +1106,8 @@ class sam3_video_inference:
 
         if fracs["left"] + fracs["right"] >= 1.0:
             raise ValueError("--ignore-left and --ignore-right must sum to less than 1")
+        if fracs["top"] + fracs["bottom"] >= 1.0:
+            raise ValueError("--ignore-top and --ignore-bottom must sum to less than 1")
         return fracs
 
     @staticmethod
@@ -1109,6 +1117,9 @@ class sam3_video_inference:
             arr = np.array(arr)
 
         h, w = arr.shape[-2], arr.shape[-1]
+        if fracs["top"] > 0:
+            arr[..., :int(round(h * fracs["top"])), :] = value
+
         if fracs["bottom"] > 0:
             arr[..., int(round(h * (1.0 - fracs["bottom"]))):, :] = value
 
@@ -1494,7 +1505,7 @@ class sam3_video_inference:
     def run(cls, frames_dir, video_args):
         sam3_height = video_args.sam3_height
         min_valid_pixels = int(sam3_height * 0.8)
-        chunk_size = max(1, int(getattr(video_args, "sam3_chunk", 0) or 150)) if video_args.debug is None else video_args.debug
+        chunk_size = max(1, int(getattr(video_args, "sam3_chunk", 0) or 150))
 
         carry = bool(getattr(video_args, "sam3_carry", 1))
 
@@ -1822,7 +1833,7 @@ def _matanyone_process_segment(matanyone_model, device, inference_core, frames, 
     objects = [1]
     phas = []
 
-    ignore_fracs = {s: float(getattr(video_args, f"ignore_{s}", 0.0) or 0.0) for s in ("bottom", "left", "right")}
+    ignore_fracs = {s: float(getattr(video_args, f"ignore_{s}", 0.0) or 0.0) for s in ("top", "bottom", "left", "right")}
     static_mask = getattr(video_args, "static_mask", None)
     full_hw = tuple(frames.shape[-2:])
     crop = None
@@ -1941,7 +1952,7 @@ def matanyone(
         return pha
 
     try:
-        for n, seg in enumerate(mask_segments if video_args.debug is None else mask_segments[:video_args.debug]):
+        for n, seg in enumerate(mask_segments):
             if seg.left_mask_path and seg.right_mask_path:
                 t0 = time.perf_counter()
                 frames = decode_segment(video_args.video_path, seg.start_time, seg.end_time, th * 2, th, keyframe_start)
@@ -2039,6 +2050,9 @@ def process_video(video_path, args: argparse.Namespace, temp_root: Path) -> str:
         keyframes=list_keyframes(video_args.video_path) if video_args.keyframe_segments else None,
         )
 
+    if video_args.debug is not None:
+        video_args.debug_duration = segments[-1].end_time if segments else 0.0
+
     mask_segments = [s for s in segments if s.seg_type == SegmentType.MASK]
     timer.mark('calculate_segments')
 
@@ -2125,11 +2139,8 @@ def process_video(video_path, args: argparse.Namespace, temp_root: Path) -> str:
     return output_mask
 
 def calculate_segments(video_duration: float, max_segment_length: float = 5.0, debug = None, frames: int = 0, fps: float = 0.0, segment_frames: int = 0, keyframes: list[float] | None = None) -> List[SegmentInfo]:
-    max_segment_length = debug if debug is not None else max_segment_length
-    video_duration = debug if debug is not None else video_duration
-    frames = int(round(debug * fps)) if debug is not None else frames
     if keyframes and fps:
-        limit = int(round(video_duration * fps)) if debug is not None else (frames or int(round(video_duration * fps)))
+        limit = frames or int(round(video_duration * fps))
         starts = sorted({0} | {round(k * fps) for k in keyframes if round(k * fps) < limit})
         bounds = starts + [limit]
         segments = []
@@ -2138,7 +2149,7 @@ def calculate_segments(video_duration: float, max_segment_length: float = 5.0, d
                 continue
             segments.append(SegmentInfo(index=len(segments), start_time=s / fps,
                     end_time=e / fps, seg_type=SegmentType.MASK))
-        return segments
+        return _limit_segments_by_duration(segments, debug)
     
     if segment_frames and frames and fps:
 
@@ -2153,7 +2164,7 @@ def calculate_segments(video_duration: float, max_segment_length: float = 5.0, d
             segments.append(SegmentInfo(index=len(segments), start_time=start / fps,
                     end_time=end / fps, seg_type=SegmentType.MASK))
             start = end
-        return segments
+        return _limit_segments_by_duration(segments, debug)
 
     segments: List[SegmentInfo] = []
     chunk_start = 0.0
@@ -2166,7 +2177,20 @@ def calculate_segments(video_duration: float, max_segment_length: float = 5.0, d
                 end_time=chunk_end, seg_type=SegmentType.MASK))
         index += 1
         chunk_start = chunk_end
-    return segments
+    return _limit_segments_by_duration(segments, debug)
+
+def _limit_segments_by_duration(segments: List[SegmentInfo], debug) -> List[SegmentInfo]:
+    if debug is None:
+        return segments
+
+    debug_duration = float(debug)
+    limited = []
+    for seg in segments:
+        if seg.start_time >= debug_duration:
+            break
+        seg.end_time = min(seg.end_time, debug_duration)
+        limited.append(seg)
+    return limited
 
 def extract_segments(
             video_args: argparse.Namespace,
@@ -2185,7 +2209,7 @@ def extract_segments(
     th = video_args.matanyone_height
     keyframe_start = bool(getattr(video_args, 'keyframe_segments', False))
 
-    for i, seg in enumerate(mask_segments) if video_args.debug is None else enumerate(mask_segments[:video_args.debug]):
+    for i, seg in enumerate(mask_segments):
         seg_t0 = time.perf_counter()
 
         if video_args.sbs:
@@ -2212,12 +2236,13 @@ def main() -> int:
     parser.add_argument("--sam3-chunk", type=int, default=600, help="Max frames per SAM3 session (frees GPU memory between chunks)")
     parser.add_argument("--sam3-carry", type=int, default=1, choices=[0, 1], help="1 = seed each new SAM3 chunk from the previous chunk's last frame/mask (no cold restart at chunk boundaries)")
     parser.add_argument("--segment-length", type=float, default=1) # for ui
-    parser.add_argument("--erode", type=int, default=0)
-    parser.add_argument("--dilate", type=int, default=0)
+    parser.add_argument("--erode", type=int, default=4)
+    parser.add_argument("--dilate", type=int, default=4)
     parser.add_argument("--prompt", type=str, default="agirl") # for ui
     parser.add_argument("--warmup", type=int, default=6)
     parser.add_argument("--add-box", type=bool, default=False)
     parser.add_argument("--sub-box", type=bool, default=False)
+    parser.add_argument("--ignore-top", type=float, default=0.0, metavar='FRAC', help='Fraction (0-1) of each frame, measured from the top, that SAM3 should ignore (blanked in the model input and cleared from its masks)') # for ui
     parser.add_argument("--ignore-bottom", type=float, default=0.0, metavar='FRAC', help='Fraction (0-1) of each frame, measured from the bottom, that SAM3 should ignore (blanked in the model input and cleared from its masks)') # for ui
     parser.add_argument("--ignore-left", type=float, default=0.0, metavar='FRAC', help='Fraction (0-1) of each frame, measured from the left, that SAM3 should ignore') # for ui
     parser.add_argument("--ignore-right", type=float, default=0.0, metavar='FRAC', help='Fraction (0-1) of each frame, measured from the right, that SAM3 should ignore') # for ui
@@ -2242,20 +2267,22 @@ def main() -> int:
     parser.add_argument('--save-mask', type=bool, default=False, help='Deprecated, ignored: the matte is always written as an HEVC mp4 next to the source (<name>_mask.mp4)')
     parser.add_argument('--alpha', type=bool, default=False, help='Run alpha packer instead of overlay. --alpha <true|false>') # for ui
     parser.add_argument('--all', type=bool, default=False, help='Run alpha packer and overlay. --all <true|false>') # for ui
-    parser.add_argument('--alpha-erode', type=int, default=0, help='Alpha pack matte choke (3x3 erosion passes at --alpha-ref-size payload size; 0 = off)')
-    parser.add_argument('--alpha-blur', type=float, default=0, help='Alpha pack matte feather (gblur sigma at --alpha-ref-size payload size; 0 = off)')
-    parser.add_argument('--alpha-contrast', type=float, default=1.0, help='Alpha pack matte contrast (default: 2.0 up to 2400px high, else 2.5; 1.0 = off)')
-    parser.add_argument('--alpha-gamma', type=float, default=1.0, help='Alpha pack matte gamma (default: 1.2 up to 2400px high, else 1.4; 1.0 = off)')
-    parser.add_argument('--alpha-ref-size', type=int, default=0, help='Payload size in px that --alpha-erode/--alpha-blur refer to; they scale with the real payload size (0 = no scaling)')
+    parser.add_argument('--alpha-erode', type=int, default=1, help='Alpha pack matte choke (3x3 erosion passes at --alpha-ref-size payload size; 0 = off)')
+    parser.add_argument('--alpha-blur', type=float, default=2, help='Alpha pack matte feather (gblur sigma at --alpha-ref-size payload size; 0 = off)')
+    parser.add_argument('--alpha-contrast', type=float, default=2.0, help='Alpha pack matte contrast (default: 2.0 up to 2400px high, else 2.5; 1.0 = off)')
+    parser.add_argument('--alpha-gamma', type=float, default=1.2, help='Alpha pack matte gamma (default: 1.2 up to 2400px high, else 1.4; 1.0 = off)')
+    parser.add_argument('--alpha-ref-size', type=int, default=1024, help='Payload size in px that --alpha-erode/--alpha-blur refer to; they scale with the real payload size (0 = no scaling)')
     parser.add_argument('--alpha-tmix', type=int, default=1, help='Odd number of frames to average the matte over before packing (1 = off)')
     parser.add_argument('--show-plots', type=bool, default=False, help='Sam3 mask plots will be displayed if True.')
     parser.add_argument('--fisheye180', type=bool, default=False, help='Convert video or folder to SBS fisheye180. Works with alphapacker') # for ui
     parser.add_argument('--keyframe-segments', action='store_true', help='Split at the video\'s own keyframes: one segment per keyframe-to-keyframe span (lengths vary; overrides --segment-frames/--segment-length) and seek without pre-roll decoding') # for ui
     parser.add_argument('--segment-frames', type=int, default=None, metavar='N', help='Split into segments of exactly N frames each (overrides --segment-length; a final remainder shorter than N is kept as its own segment)') # for ui
-    parser.add_argument('--debug', type=int, default=None, help='Debug mode: process only the first N segments') # for ui
+    parser.add_argument('--debug', type=int, default=None, help='Debug mode: process only the first N seconds') # for ui
     args = parser.parse_args()
     args.matanyone_version = str(args.matanyone_version).lower()
 
+    if args.debug is not None and args.debug <= 0:
+        raise ValueError('--debug must be greater than 0')
     if args.ma2_mem_every is not None and args.ma2_mem_every < 1:
         raise ValueError('--ma2-mem-every must be >= 1')
     if args.ma2_max_mem_frames is not None and args.ma2_max_mem_frames < 2:
