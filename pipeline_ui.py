@@ -7,9 +7,7 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-
 PIPELINE_PATH = Path(__file__).with_name("pipeline_reworking.py")
-
 
 class PipelineApp:
     def __init__(self, root):
@@ -22,7 +20,7 @@ class PipelineApp:
 
         self.input_var = tk.StringVar()
         self.overlay_mask_var = tk.StringVar()
-        self.prompt_var = tk.StringVar(value="agirl")
+        self.prompt_var = tk.StringVar(value="girl")
         self.matanyone_height_var = tk.StringVar(value="1024")
         self.sam3_height_var = tk.StringVar(value="1024")
         self.segment_length_var = tk.StringVar(value="1")
@@ -33,6 +31,17 @@ class PipelineApp:
         self.ignore_left_var = tk.StringVar(value="0.0")
         self.ignore_right_var = tk.StringVar(value="0.0")
         self.overlay_color_var = tk.StringVar(value="0x00ff00")
+        self.erode_var = tk.StringVar(value="0")
+        self.dilate_var = tk.StringVar(value="0")
+        self.add_box_var = tk.BooleanVar(value=False)
+        self.sub_box_var = tk.BooleanVar(value=False)
+        self.show_plots_var = tk.BooleanVar(value=False)
+        self.sbs_var = tk.BooleanVar(value=False)
+        self.sam3_sbs_var = tk.BooleanVar(value=False)
+        self.alpha_erode_var = tk.StringVar(value="0")
+        self.alpha_blur_var = tk.StringVar(value="0")
+        self.alpha_contrast_var = tk.StringVar(value="1.0")
+        self.alpha_gamma_var = tk.StringVar(value="1.0")
         self.crop_matanyone_var = tk.BooleanVar(value=False)
         self.fisheye180_var = tk.BooleanVar(value=False)
         self.keyframe_segments_var = tk.BooleanVar(value=False)
@@ -125,7 +134,7 @@ class PipelineApp:
         self._entry_row(operation_group, "Overlay color:", self.overlay_color_var, width=14)
         ttk.Checkbutton(
             operation_group,
-            text="Convert alpha-packed output to SBS fisheye 180",
+            text="Convert to SBS fisheye 180",
             variable=self.fisheye180_var,
             command=self.update_command,
         ).pack(anchor="w", pady=(5, 0))
@@ -135,8 +144,8 @@ class PipelineApp:
         model_row = ttk.Frame(model_group)
         model_row.pack(fill="x", pady=2)
         self._label_entry(model_row, "Prompt:", self.prompt_var, 24)
-        self._label_entry(model_row, "MatAnyone height:", self.matanyone_height_var, 8)
-        self._label_entry(model_row, "SAM3 height:", self.sam3_height_var, 8)
+        self._label_entry(model_row, "MatAnyone2 height:", self.matanyone_height_var, 8)
+        self._label_entry(model_row, "SAM3.1 height:", self.sam3_height_var, 8)
 
         segment_row = ttk.Frame(model_group)
         segment_row.pack(fill="x", pady=2)
@@ -149,6 +158,44 @@ class PipelineApp:
             variable=self.keyframe_segments_var,
             command=self.update_command,
         ).pack(anchor="w", pady=(4, 0))
+
+        refinement_row = ttk.Frame(model_group)
+        refinement_row.pack(fill="x", pady=(5, 2))
+        self._label_entry(refinement_row, "MatAnyone erode:", self.erode_var, 8)
+        self._label_entry(refinement_row, "MatAnyone dilate:", self.dilate_var, 8)
+        ttk.Checkbutton(
+            refinement_row,
+            text="Add broad positive box",
+            variable=self.add_box_var,
+            command=self.update_command,
+        ).pack(side="left", padx=(0, 10))
+        ttk.Checkbutton(
+            refinement_row,
+            text="Add lower negative box",
+            variable=self.sub_box_var,
+            command=self.update_command,
+        ).pack(side="left")
+        ttk.Checkbutton(
+            model_group,
+            text="Show SAM3 mask plots",
+            variable=self.show_plots_var,
+            command=self.update_command,
+        ).pack(anchor="w")
+
+        sbs_group = ttk.Frame(model_group)
+        sbs_group.pack(fill="x", pady=(5, 0))
+        ttk.Checkbutton(
+            sbs_group,
+            text="Full SBS: one SAM3 seed and one MatAnyone pass",
+            variable=self.sbs_var,
+            command=self._select_full_sbs,
+        ).pack(anchor="w")
+        ttk.Checkbutton(
+            sbs_group,
+            text="Combined SAM3 seed, then separate per-eye MatAnyone passes",
+            variable=self.sam3_sbs_var,
+            command=self._select_sam3_sbs,
+        ).pack(anchor="w")
 
         ignore_group = ttk.LabelFrame(self.form_frame, text="Ignored Regions", padding=8)
         ignore_group.pack(fill="x", pady=4)
@@ -165,10 +212,29 @@ class PipelineApp:
             command=self.update_command,
         ).pack(anchor="w", pady=(4, 0))
 
+        alpha_group = ttk.LabelFrame(self.form_frame, text="Alpha Matte Shaping", padding=8)
+        alpha_group.pack(fill="x", pady=4)
+        alpha_row = ttk.Frame(alpha_group)
+        alpha_row.pack(fill="x", pady=2)
+        self._label_entry(alpha_row, "Erode:", self.alpha_erode_var, 8)
+        self._label_entry(alpha_row, "Blur:", self.alpha_blur_var, 8)
+        self._label_entry(alpha_row, "Contrast:", self.alpha_contrast_var, 8)
+        self._label_entry(alpha_row, "Gamma:", self.alpha_gamma_var, 8)
+
     @staticmethod
     def _label_entry(parent, label, variable, width):
         ttk.Label(parent, text=label).pack(side="left", padx=(0, 4))
         ttk.Entry(parent, textvariable=variable, width=width).pack(side="left", padx=(0, 14))
+
+    def _select_full_sbs(self):
+        if self.sbs_var.get():
+            self.sam3_sbs_var.set(False)
+        self.update_command()
+
+    def _select_sam3_sbs(self):
+        if self.sam3_sbs_var.get():
+            self.sbs_var.set(False)
+        self.update_command()
 
     def _entry_row(self, parent, label, variable, width):
         row = ttk.Frame(parent)
@@ -226,6 +292,14 @@ class PipelineApp:
             self.ignore_left_var,
             self.ignore_right_var,
             self.overlay_color_var,
+            self.erode_var,
+            self.dilate_var,
+            self.alpha_erode_var,
+            self.alpha_blur_var,
+            self.alpha_contrast_var,
+            self.alpha_gamma_var,
+            self.sbs_var,
+            self.sam3_sbs_var,
             self.operation_var,
         )
         for variable in variables:
@@ -241,11 +315,29 @@ class PipelineApp:
         command.extend(["--prompt", self.prompt_var.get().strip() or "agirl"])
 
         int_values = (
-            ("--matanyone-height", self.matanyone_height_var.get(), 1, "MatAnyone height"),
-            ("--sam3-height", self.sam3_height_var.get(), 1, "SAM3 height"),
+            ("--matanyone-height", self.matanyone_height_var.get(), 1, "MatAnyone2 height"),
+            ("--sam3-height", self.sam3_height_var.get(), 1, "SAM3.1 height"),
         )
         for flag, raw, minimum, label in int_values:
             value = self._parse_number(raw, int, minimum, label, validate)
+            if value is not None:
+                command.extend([flag, str(value)])
+
+        for flag, raw, label in (
+            ("--erode", self.erode_var.get(), "MatAnyone erode"),
+            ("--dilate", self.dilate_var.get(), "MatAnyone dilate"),
+            ("--alpha-erode", self.alpha_erode_var.get(), "Alpha erode"),
+        ):
+            value = self._parse_number(raw, int, 0, label, validate)
+            if value is not None:
+                command.extend([flag, str(value)])
+
+        for flag, raw, label in (
+            ("--alpha-blur", self.alpha_blur_var.get(), "Alpha blur"),
+            ("--alpha-contrast", self.alpha_contrast_var.get(), "Alpha contrast"),
+            ("--alpha-gamma", self.alpha_gamma_var.get(), "Alpha gamma"),
+        ):
+            value = self._parse_number(raw, float, 0.0, label, validate)
             if value is not None:
                 command.extend([flag, str(value)])
 
@@ -280,6 +372,16 @@ class PipelineApp:
             command.append("--keyframe-segments")
         if self.crop_matanyone_var.get():
             command.append("--crop-matanyone")
+        if self.add_box_var.get():
+            command.extend(["--add-box", "True"])
+        if self.sub_box_var.get():
+            command.extend(["--sub-box", "True"])
+        if self.show_plots_var.get():
+            command.extend(["--show-plots", "True"])
+        if self.sbs_var.get():
+            command.append("--sbs")
+        elif self.sam3_sbs_var.get():
+            command.append("--sam3-sbs")
         if self.fisheye180_var.get():
             command.extend(["--fisheye180", "True"])
 
@@ -425,12 +527,10 @@ class PipelineApp:
             self.stop()
         self.root.destroy()
 
-
 def main():
     root = tk.Tk()
     PipelineApp(root)
     root.mainloop()
-
 
 if __name__ == "__main__":
     main()
