@@ -43,6 +43,7 @@ VIDEO_EXTENSIONS = ('.mp4', '.mov', '.avi', '.MP4', '.MOV', '.AVI')
 ENCODER = 'hevc_nvenc'
 MASK_EXT = '.mkv'
 MASK_OUT_EXT = '.mp4'
+ALPHA_EFFECT_REF_SIZE = 1024
 MATANYONE_V1 = "https://github.com/pq-yang/MatAnyone/releases/download/v1.0.0/matanyone.pth"
 MATANYONE_V2 = "https://github.com/pq-yang/MatAnyone2/releases/download/v1.0.0/matanyone2.pth"
 FFMPEG_BIN = shutil.which('ffmpeg') or 'ffmpeg'
@@ -302,7 +303,7 @@ def norm_video(source_video, w = None, h = None, fps = None, progress_prefix: st
 
         'ffmpeg', '-y', '-hwaccel', 'auto',
         '-i', source_video,
-        '-filter_complex', f'[0:v]fps={fps},setpts=N/({fps}*TB),scale=w={wi}:h={hi}:flags=bilinear:out_range=pc:threads=0',
+        '-filter_complex', f'[0:v]fps={fps},setpts=N/({fps}*TB),scale=w={wi}:h={hi}:flags=bicubic:out_range=pc:threads=0',
         *enc,
         output_video,
     ]
@@ -326,7 +327,7 @@ def cfr_video(source_video) -> str:
         'ffmpeg', '-y', '-hwaccel', 'auto',
         '-i', source_video,
         '-filter_complex', (
-            f'[0:v]fps={fps},setpts=N/({fps}*TB),scale=w={data["width"]}:h={data["height"]}:flags=bilinear:out_range=pc:threads=0[v];'
+            f'[0:v]fps={fps},setpts=N/({fps}*TB),scale=w={data["width"]}:h={data["height"]}:flags=bicubic:out_range=pc:threads=0[v];'
             f'[0:a]asetpts=N/SR/TB,aresample=async=1:min_comp=0.001:min_hard_comp=0.1:first_pts=0[a]'
         ),
         '-map', '[v]',
@@ -366,7 +367,7 @@ def resize_video(source_video, output_video, progress_prefix: str = "[resize] ")
 
         'ffmpeg', '-y', '-hwaccel', 'auto',
         '-i', source_video,
-        '-filter_complex', f'[0:v]fps={data["fps"]},setpts=N/({data["fps"]}*TB),scale={data["width"]}:{data["height"]}:flags=bilinear',
+        '-filter_complex', f'[0:v]fps={data["fps"]},setpts=N/({data["fps"]}*TB),scale={data["width"]}:{data["height"]}:flags=bicubic',
         *enc,
         output_video,
     ]
@@ -434,7 +435,7 @@ def _segment_chain(data: dict, start: float, end: float, w: int, h: int, keyfram
         fine = aligned_start - seek
 
     vf = (f"trim=start={fine}:duration={frames / fps},setpts=PTS-STARTPTS,fps={fps},"
-          f"scale={w}:{h}:flags=bilinear:in_color_matrix=bt709,format=rgb24")
+          f"scale={w}:{h}:flags=bicubic:in_color_matrix=bt709,format=rgb24")
     
     return seek, vf, frames
 
@@ -516,7 +517,10 @@ def mask_overlay(source_video: str, mask_video: str, output_path: str, backgroun
     os.makedirs(os.path.dirname(os.path.abspath(resolved_path)) or '.', exist_ok=True)
 
     orig_filter = f"setpts=PTS-STARTPTS,fps={data['fps']},format=yuva420p"
-    mask_filter = f"setpts=PTS-STARTPTS,fps={data['fps']},format=gray,scale={data['width']}:{data['height']}:flags=bilinear+accurate_rnd"
+    mask_filter = (
+        f"setpts=PTS-STARTPTS,fps={data['fps']},format=gray,"
+        f"scale={data['width']}:{data['height']}:flags=bicubic+accurate_rnd"
+    )
     bg_filter = f"setpts=PTS-STARTPTS,fps={data['fps']},format=yuv420p"
 
     filter_complex = (
@@ -567,7 +571,7 @@ def get_circle_mask(size) -> str:
         draw = ImageDraw.Draw(circle_img)
         draw.ellipse([0, 0, size_hr - 1, size_hr - 1], fill=255)
 
-        circle_img = circle_img.resize((size, size), Image.Resampling.LANCZOS)
+        circle_img = circle_img.resize((size, size), Image.Resampling.BICUBIC)
         circle_img = circle_img.filter(ImageFilter.GaussianBlur(radius=1))
         circle_img.save(str(mask_path))
 
@@ -621,15 +625,15 @@ def _input_pairs(input_path: str) -> list[tuple[Path, Path]]:
 def fisheye_chain(src: str, dst: str, w: int, h: int, fps: float, png: str, tail: str = '') -> list[str]:
 
     eye_w = w // 2
-    v360 = f'v360=input=hequirect:output=fisheye:iv_fov=180:ih_fov=180:v_fov=180:h_fov=180:w={eye_w}:h={h}'
+    v360 = f'v360=input=hequirect:output=fisheye:iv_fov=180:ih_fov=180:v_fov=180:h_fov=180:w={eye_w}:h={h}:interp=linear'
 
     return [
         f'{src}fps={fps},setpts=N/({fps}*TB),split=2[{dst}_ls][{dst}_rs]',
         f'[{dst}_ls]crop=iw/2:ih:0:0,{v360}[{dst}_l]',
         f'[{dst}_rs]crop=iw/2:ih:iw/2:0,{v360}[{dst}_r]',
-        f'[{dst}_l][{dst}_r]hstack,scale=w={w}:h={h}:flags=bilinear[{dst}_st]',
-        f'{png}[{dst}_st]scale2ref[{dst}_m][{dst}_ref]',
-        f'[{dst}_ref][{dst}_m]overlay=0:0:format=auto{tail}[{dst}]',
+        f'[{dst}_l][{dst}_r]hstack,scale=w={w}:h={h}:flags=bicubic[{dst}_st]',
+        f'{png}scale=w={w}:h={h}:flags=bicubic+accurate_rnd[{dst}_m]',
+        f'[{dst}_st][{dst}_m]overlay=0:0:format=auto{tail}[{dst}]',
     ]
 
 def pack_video(
@@ -638,11 +642,10 @@ def pack_video(
     output_path: str | None = None,
     sync_frames = None,
     progress_prefix: str = "[ALPHA] ",
-    erode: int = 1,
-    blur: float = 1.8,
-    contrast: float | None = None,
-    gamma: float | None = None,
-    ref_size: int = 1024,
+    erode: int = 0,
+    blur: float = 0.0,
+    contrast: float = 1.0,
+    gamma: float = 1.0,
     tmix: int = 1,
     video_args = None,
     fisheye: bool = False,
@@ -669,15 +672,7 @@ def pack_video(
     overlay_size = (overlay_size // 4) * 4
     half_overlay = overlay_size // 2
 
-    if data['height'] <= 2400:
-        default_contrast, default_gamma = 2.0, 1.2
-    else:
-        default_contrast, default_gamma = 2.5, 1.4
-
-    contrast = default_contrast if contrast is None else contrast
-    gamma = default_gamma if gamma is None else gamma
-
-    size_scale = overlay_size / ref_size if ref_size > 0 else 1.0
+    size_scale = overlay_size / ALPHA_EFFECT_REF_SIZE
     sigma = blur * size_scale
     erode_iters = max(1, round(erode * size_scale)) if erode > 0 else 0
     shaping = "erosion," * erode_iters
@@ -709,6 +704,8 @@ def pack_video(
         extra_inputs = []
         vid_src, mask_src = "[vsrc]", "[msrc]"
 
+    mask_scale_flags = "area+accurate_rnd" if mdata['height'] >= overlay_size else "bicubic+accurate_rnd"
+
     if tmix > 1:
         mask_prep = f"{mask_src}tmix=frames={tmix},trim=start_frame={(tmix - 1) // 2},setpts=PTS-STARTPTS,split=2[mask1][mask2]"
     else:
@@ -719,13 +716,13 @@ def pack_video(
     filter_parts: list[str] = [
 
         *fisheye_parts,
-        f"{vid_src}scale=w={out_w}:h={out_h}:flags=bilinear[vid]",
+        f"{vid_src}scale=w={out_w}:h={out_h}:flags=bicubic[vid]",
         mask_prep,
         "[2:v]format=gray,split=2[circle_l][circle_r]",
 
         (
             f"[mask1]crop=ih:ih:0:0,"
-            f"scale={overlay_size}:{overlay_size}:flags=area,"
+            f"scale={overlay_size}:{overlay_size}:flags={mask_scale_flags},"
             f"{shaping}"
             "format=gbrp[left_scaled]"
         ),
@@ -734,7 +731,7 @@ def pack_video(
 
         (
             f"[mask2]crop=ih:ih:iw-ih:0,"
-            f"scale={overlay_size}:{overlay_size}:flags=area,"
+            f"scale={overlay_size}:{overlay_size}:flags={mask_scale_flags},"
             f"{shaping}"
             "format=gbrp[right_scaled]"
         ),
@@ -773,11 +770,10 @@ def pack_video(
 
 def _alpha_pack_params(video_args) -> dict:
     return {
-        'erode': getattr(video_args, 'alpha_erode', 1),
-        'blur': getattr(video_args, 'alpha_blur', 1.8),
-        'contrast': getattr(video_args, 'alpha_contrast', None),
-        'gamma': getattr(video_args, 'alpha_gamma', None),
-        'ref_size': getattr(video_args, 'alpha_ref_size', 1024),
+        'erode': getattr(video_args, 'alpha_erode', 0),
+        'blur': getattr(video_args, 'alpha_blur', 0.0),
+        'contrast': getattr(video_args, 'alpha_contrast', 1.0),
+        'gamma': getattr(video_args, 'alpha_gamma', 1.0),
         'tmix': getattr(video_args, 'alpha_tmix', 1),
     }
 
@@ -853,8 +849,8 @@ def alpha_decomp(
 
         clean_filter = (
             "[1:v]format=rgba[mask_src];"
-            "[mask_src][0:v]scale2ref[mask][video];"
-            "[video][mask]overlay=0:0:format=auto[out]"
+            f"[mask_src]scale={data['width']}:{data['height']}:flags=bicubic+accurate_rnd[mask];"
+            "[0:v][mask]overlay=0:0:format=auto[out]"
         )
         final_encode(['-i', str(packed_path), '-i', str(cleanup_mask)], clean_filter, str(video_out), data,
                      progress_prefix=f"{progress_prefix}[VIDEO] ", what="Video cleanup")
@@ -882,7 +878,7 @@ def alpha_decomp(
         f"[0:v]crop={overlay_size}:{half_overlay}:{center_x}:{data['height'] - half_overlay}[left_top]",
         f"[0:v]crop={overlay_size}:{half_overlay}:{center_x}:0[left_bottom]",
         "[left_top][left_bottom]vstack=inputs=2[left_circle_raw]",
-        f"[left_circle_raw]format=gray,{circle_gate},scale={eye_size}:{eye_size}:flags=bilinear[left_eye]",
+        f"[left_circle_raw]format=gray,{circle_gate},scale={eye_size}:{eye_size}:flags=bicubic+accurate_rnd[left_eye]",
         f"[0:v]crop={half_overlay}:{half_overlay}:{data['width'] - half_overlay}:{data['height'] - half_overlay}[r1]",
         f"[0:v]crop={half_overlay}:{half_overlay}:0:{data['height'] - half_overlay}[r2]",
         f"[0:v]crop={half_overlay}:{half_overlay}:{data['width'] - half_overlay}:0[r3]",
@@ -890,11 +886,11 @@ def alpha_decomp(
         "[r1][r2]hstack=inputs=2[right_top]",
         "[r3][r4]hstack=inputs=2[right_bottom]",
         "[right_top][right_bottom]vstack=inputs=2[right_circle_raw]",
-        f"[right_circle_raw]format=gray,{circle_gate},scale={eye_size}:{eye_size}:flags=bilinear[right_eye]",
+        f"[right_circle_raw]format=gray,{circle_gate},scale={eye_size}:{eye_size}:flags=bicubic+accurate_rnd[right_eye]",
         "[0:v]format=gray,geq=lum='0'[mask_bg]",
         "[mask_bg][left_eye]overlay=0:0[mask_l]",
         f"[mask_l][right_eye]overlay={right_eye_x}:0[mask_comp]",
-        "[mask_comp]scale=in_range=tv:out_range=pc,format=gray[out]",
+        "[mask_comp]scale=in_range=tv:out_range=pc:flags=bicubic+accurate_rnd,format=gray[out]",
     ]
 
     mask_cmd = [
@@ -958,9 +954,9 @@ def fisheye180(input_video: str, flag=False) -> str:
 
     filter_parts = [
         f'[0:v]fps={fps},setpts=N/({fps}*TB),split=2[left_src][right_src]',
-        f'[left_src]crop=iw/2:ih:0:0,v360=input=hequirect:output=fisheye:iv_fov=180:ih_fov=180:v_fov=180:h_fov=180:w={eye_w}:h={target_h}[left]',
-        f'[right_src]crop=iw/2:ih:iw/2:0,v360=input=hequirect:output=fisheye:iv_fov=180:ih_fov=180:v_fov=180:h_fov=180:w={eye_w}:h={target_h}[right]',
-        f'[left][right]hstack,scale=w={target_w}:h={target_h}:flags=bilinear[stacked]',
+        f'[left_src]crop=iw/2:ih:0:0,v360=input=hequirect:output=fisheye:iv_fov=180:ih_fov=180:v_fov=180:h_fov=180:w={eye_w}:h={target_h}:interp=linear[left]',
+        f'[right_src]crop=iw/2:ih:iw/2:0,v360=input=hequirect:output=fisheye:iv_fov=180:ih_fov=180:v_fov=180:h_fov=180:w={eye_w}:h={target_h}:interp=linear[right]',
+        f'[left][right]hstack,scale=w={target_w}:h={target_h}:flags=bicubic[stacked]',
     ]
     mask_png = 'assets/black_mask.png'
     if mask_png is not None:
@@ -972,8 +968,8 @@ def fisheye180(input_video: str, flag=False) -> str:
 
         filter_parts.extend([
             '[1:v]format=rgba[mask_src]',
-            '[mask_src][stacked]scale2ref[mask][stacked_ref]',
-            '[stacked_ref][mask]overlay=0:0:format=auto[out]',
+            f'[mask_src]scale={target_w}:{target_h}:flags=bicubic+accurate_rnd[mask]',
+            '[stacked][mask]overlay=0:0:format=auto[out]',
         ])
     else:
         filter_parts.append('[stacked]copy[out]')
@@ -1057,7 +1053,7 @@ class sam3_video_inference:
             num_obj_for_compile=1,
             apply_temporal_disambiguation=True,
             device = device,
-            video_loader_type="torchcodec",
+            video_loader_type="cv2",
             load_from_HF=False,
             default_output_prob_thresh=0.1, 
             strict_state_dict_loading=False, 
@@ -1534,7 +1530,7 @@ class sam3_video_inference:
             with Image.open(frame_path) as raw:
                 img = raw.convert("RGB")
                 if img.size != size:
-                    img = img.resize(size, Image.Resampling.BILINEAR)
+                    img = img.resize(size, Image.Resampling.BICUBIC)
                 img.save(dest, compress_level=1)
 
         for gi, files in enumerate(groups.values()):
@@ -1590,6 +1586,16 @@ class sam3_video_inference:
                 alpha = ((soft_mask - 0.5) * 10.0 + 0.5).clamp(0.0, 1.0).mul(255).to(torch.uint8).numpy()
                 Image.fromarray(alpha, mode="L").save(frame_path.with_name(f"{frame_path.stem}_mask.png"))
 
+            # for frame_path, soft_mask in zip(files, filled_masks):
+            #     alpha = (
+            #         soft_mask.clamp(0.0, 1.0)
+            #         .mul(255.0)
+            #         .round()
+            #         .to(torch.uint8)
+            #         .numpy()
+            #     )
+            #     Image.fromarray(alpha, mode="L").save(frame_path.with_name(f"{frame_path.stem}_mask.png"))
+
         shutil.rmtree(seq_dir, ignore_errors=True)
         tracker.predictor.shutdown()
         del tracker
@@ -1635,7 +1641,8 @@ class sam3_video_inference:
                 failed.append(seg)
                 continue
 
-            mask = torch.from_numpy(np.array(Image.open(mask_src).convert('L')))
+            with Image.open(mask_src) as mask_image:
+                mask = np.asarray(mask_image.convert('L')).copy()
             height, width = mask.shape
             halves = {'left': mask[:, :width // 2], 'right': mask[:, width // 2:]}
             areas = {name: int((half > 127).sum()) for name, half in halves.items()}
@@ -1647,7 +1654,10 @@ class sam3_video_inference:
 
             for name, half in halves.items():
                 final_mask_path = str(masks_dir / f'seg{seg.index:02d}_{name}_mask.png')
-                Image.fromarray(half.numpy()).resize((height, height), Image.Resampling.BILINEAR).save(final_mask_path)
+                half_image = Image.fromarray(half)
+                if half_image.size != (height, height):
+                    half_image = half_image.resize((height, height), Image.Resampling.BICUBIC)
+                half_image.save(final_mask_path)
                 setattr(seg, f'{name}_mask_path', final_mask_path)
 
         return failed
@@ -1747,37 +1757,36 @@ def _config_overrides(matanyone_model, video_args, *, verbose: bool = False) -> 
         sys.stderr.flush()
 
 def _elliptical_kernel(kernel_size: int, *, device: torch.device, dtype: torch.dtype) -> torch.Tensor:
+    kernel_size = max(1, int(kernel_size))
+    if kernel_size % 2 == 0:
+        kernel_size += 1
     coordinates = torch.arange(kernel_size, device=device, dtype=dtype)
     center = (kernel_size - 1) / 2.0
     radius = kernel_size / 2.0
     y, x = torch.meshgrid(coordinates, coordinates, indexing='ij')
-    return ((x - center).square() + (y - center).square() <= radius * radius).to(dtype)
+    return (x - center).square() + (y - center).square() <= radius * radius
 
-def _binary_mask(alpha: torch.Tensor) -> torch.Tensor:
-    return (alpha > 127).to(alpha.dtype)
+def _soft_morphology(alpha: torch.Tensor, kernel_size: int, *, dilation: bool) -> torch.Tensor:
+    kernel = _elliptical_kernel(kernel_size, device=alpha.device, dtype=alpha.dtype)
+    if kernel.shape[0] <= 1:
+        return alpha.clone()
+
+    padding = kernel.shape[0] // 2
+    padded = F.pad(alpha.unsqueeze(0).unsqueeze(0), (padding,) * 4, value=0.0)
+    neighborhoods = F.unfold(padded, kernel_size=kernel.shape[0])
+    selected = kernel.flatten().unsqueeze(0).unsqueeze(-1)
+    fill = float("-inf") if dilation else float("inf")
+    neighborhoods = neighborhoods.masked_fill(~selected, fill)
+    values = neighborhoods.amax(1) if dilation else neighborhoods.amin(1)
+    return values.reshape_as(alpha)
 
 def gen_dilate(alpha: torch.Tensor, min_kernel_size: int, max_kernel_size: int) -> torch.Tensor:
     kernel_size = random.randint(min_kernel_size, max_kernel_size)
-    kernel = _elliptical_kernel(kernel_size, device=alpha.device, dtype=alpha.dtype)
-    binary = _binary_mask(alpha)
-    dilated = F.conv2d(
-        binary.unsqueeze(0).unsqueeze(0),
-        kernel.unsqueeze(0).unsqueeze(0),
-        padding=kernel_size // 2)
-    return (dilated[0, 0, :alpha.shape[-2], :alpha.shape[-1]] > 0).to(alpha.dtype) * 255
+    return _soft_morphology(alpha, kernel_size, dilation=True)
 
 def gen_erosion(alpha: torch.Tensor, min_kernel_size: int, max_kernel_size: int) -> torch.Tensor:
     kernel_size = random.randint(min_kernel_size, max_kernel_size)
-    if kernel_size <= 1:
-        return _binary_mask(alpha)
-    kernel = _elliptical_kernel(kernel_size, device=alpha.device, dtype=alpha.dtype)
-    binary = _binary_mask(alpha)
-    padded_foreground = F.pad(
-        binary.unsqueeze(0).unsqueeze(0),
-        (kernel_size // 2,) * 4,
-        value=0)
-    eroded = F.conv2d(padded_foreground, kernel.unsqueeze(0).unsqueeze(0))
-    return (eroded[0, 0, :alpha.shape[-2], :alpha.shape[-1]] == kernel.sum()).to(alpha.dtype) * 255
+    return _soft_morphology(alpha, kernel_size, dilation=False)
 
 def _matanyone_crop_box(h, w, fracs, static, mult=16):
     ignore = np.zeros((h, w), dtype=bool)
@@ -1810,9 +1819,8 @@ def _matanyone_process_segment(matanyone_model, device, inference_core, frames, 
     frames = torch.cat([repeated_frames, frames], dim=0)
     length = frames.shape[0]
 
-    mask = Image.open(mask_path).convert('L')
-    mask = np.array(mask)
-    mask = torch.from_numpy(mask).float().to(device)
+    with Image.open(mask_path) as mask_image:
+        mask = torch.from_numpy(np.asarray(mask_image.convert('L')).copy()).float().to(device)
 
     if r_dilate != 0:
         mask = gen_dilate(mask, r_dilate, r_dilate)
@@ -1825,7 +1833,10 @@ def _matanyone_process_segment(matanyone_model, device, inference_core, frames, 
  
         if max_size > 0:
             mask = F.interpolate(
-                mask.unsqueeze(0).unsqueeze(0), size=tuple(frames.shape[-2:]), mode="nearest-exact"
+                mask.unsqueeze(0).unsqueeze(0),
+                size=tuple(frames.shape[-2:]),
+                mode="bilinear",
+                align_corners=False,
             )[0, 0]
         if video_args.debug is not None:
             print(f"Mask shape after interpolation: {mask.shape}")
@@ -1896,7 +1907,7 @@ class MaskWriter:
             h, w = self.shape
             cmd = [FFMPEG_BIN, '-y', '-v', 'error', '-f', 'rawvideo', '-pix_fmt', 'gray', '-s', f'{w}x{h}',
                    '-framerate', self.fps_str, '-i', '-',
-                   '-vf', 'scale=in_range=pc:out_range=tv,format=yuv420p',
+                   '-vf', 'scale=in_range=pc:out_range=pc:flags=bicubic+accurate_rnd,format=yuv420p',
                    '-c:v', ENCODER, '-preset', 'p6', '-profile:v', 'main', '-g', '20', '-b:v', '50M',
                    '-tag:v', 'hvc1', '-fps_mode', 'cfr', '-r', self.fps_str,
                    '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709',
@@ -2226,61 +2237,72 @@ def extract_segments(
             print(f'[timing] segment {seg.index} extract: {time.perf_counter() - seg_t0:.2f}s')
     return mask_segments
 
+def _parse_bool_arg(value: str | bool) -> bool:
+    if isinstance(value, bool):
+        return value
+    normalized = value.strip().lower()
+    if normalized in {"1", "true", "yes", "on"}:
+        return True
+    if normalized in {"0", "false", "no", "off"}:
+        return False
+    raise argparse.ArgumentTypeError(f"Expected a boolean value, got: {value}")
+
 def main() -> int:
     start_time = time.time()
     parser = argparse.ArgumentParser(description="VR Video Masking and things and stuff")
     parser.add_argument("--model", type=str, default="sam3.1")
-    parser.add_argument("input_path", type=str, default="videos") # for ui
-    parser.add_argument("--matanyone-height", type=int, default=1024) # for ui
-    parser.add_argument("--sam3-height", type=int, default=1024) # for ui
+    parser.add_argument("input_path", type=str, default="videos") 
+    parser.add_argument("--matanyone-height", type=int, default=1024) 
+    parser.add_argument("--sam3-height", type=int, default=1024) 
     parser.add_argument("--sam3-chunk", type=int, default=600, help="Max frames per SAM3 session (frees GPU memory between chunks)")
-    parser.add_argument("--sam3-carry", type=int, default=1, choices=[0, 1], help="1 = seed each new SAM3 chunk from the previous chunk's last frame/mask (no cold restart at chunk boundaries)")
-    parser.add_argument("--segment-length", type=float, default=1) # for ui
-    parser.add_argument("--erode", type=int, default=4)
-    parser.add_argument("--dilate", type=int, default=4)
-    parser.add_argument("--prompt", type=str, default="agirl") # for ui
+    parser.add_argument("--sam3-carry", type=int, default=0, choices=[0, 1], help="1 = seed each new SAM3 chunk from the previous chunk's last frame/mask (no cold restart at chunk boundaries)")
+    parser.add_argument("--segment-length", type=float, default=1) 
+    parser.add_argument("--erode", type=int, default=0) 
+    parser.add_argument("--dilate", type=int, default=0) 
+    parser.add_argument("--prompt", type=str, default="agirl") 
     parser.add_argument("--warmup", type=int, default=6)
-    parser.add_argument("--add-box", type=bool, default=False)
-    parser.add_argument("--sub-box", type=bool, default=False)
-    parser.add_argument("--ignore-top", type=float, default=0.0, metavar='FRAC', help='Fraction (0-1) of each frame, measured from the top, that SAM3 should ignore (blanked in the model input and cleared from its masks)') # for ui
-    parser.add_argument("--ignore-bottom", type=float, default=0.0, metavar='FRAC', help='Fraction (0-1) of each frame, measured from the bottom, that SAM3 should ignore (blanked in the model input and cleared from its masks)') # for ui
-    parser.add_argument("--ignore-left", type=float, default=0.0, metavar='FRAC', help='Fraction (0-1) of each frame, measured from the left, that SAM3 should ignore') # for ui
-    parser.add_argument("--ignore-right", type=float, default=0.0, metavar='FRAC', help='Fraction (0-1) of each frame, measured from the right, that SAM3 should ignore') # for ui
+    parser.add_argument("--add-box", type=bool, default=False) 
+    parser.add_argument("--sub-box", type=bool, default=False) 
+    parser.add_argument("--ignore-top", type=float, default=0.0, metavar='FRAC', help='Fraction (0-1) of each frame, measured from the top, that SAM3 should ignore (blanked in the model input and cleared from its masks)') 
+    parser.add_argument("--ignore-bottom", type=float, default=0.0, metavar='FRAC', help='Fraction (0-1) of each frame, measured from the bottom, that SAM3 should ignore (blanked in the model input and cleared from its masks)') 
+    parser.add_argument("--ignore-left", type=float, default=0.0, metavar='FRAC', help='Fraction (0-1) of each frame, measured from the left, that SAM3 should ignore') 
+    parser.add_argument("--ignore-right", type=float, default=0.0, metavar='FRAC', help='Fraction (0-1) of each frame, measured from the right, that SAM3 should ignore') 
     parser.add_argument("--ignore-static", type=float, default=0.0, metavar='THRESH', help='Ignore border-connected pixels whose value never changes by more than THRESH (0-1 pixel units, e.g. 0.04) across the SAM3 seed frames; 0 disables')
     parser.add_argument("--static-margin", type=int, default=0, metavar='PX', help='Shrink the static region by PX pixels (at SAM3 resolution) to keep it away from the subject')
     parser.add_argument("--blank-matanyone", action='store_true', help='Fill the ignored area of MatAnyone2 input frames with flat gray, keeping the full frame size (no speedup, no geometry change)')
-    parser.add_argument("--crop-matanyone", action='store_true', help='Run MatAnyone2 only on the bounding box of the non-ignored area (multiple of 16); alpha is pasted back into a full-size zero frame. Needs --ignore-* or --ignore-static') # for ui
+    parser.add_argument("--crop-matanyone", action='store_true', help='Run MatAnyone2 only on the bounding box of the non-ignored area (multiple of 16); alpha is pasted back into a full-size zero frame. Needs --ignore-* or --ignore-static') 
     parser.add_argument("--drop-tokens-enc", action='store_true', help='Experimental: also skip fully ignored patches in the SAM3 fusion encoder (can change boxes)')
     parser.add_argument("--drop-tokens-vit", action='store_true', help='Run the SAM3 ViT backbone only on a crop of the patch grid covering the non-ignored area (rounded up to whole 24-token windows); output grid is restored by edge replication. Inference-only, no retraining')
     parser.add_argument("--drop-tokens", action='store_true', help='Remove fully ignored (edge/static) patches from the SAM3 decoder image cross-attention instead of only blanking them; inference-only, no retraining')
-    parser.add_argument("--sbs", type=bool, default=False)
-    parser.add_argument('--sam3-sbs', action='store_true', help='Seed both eyes from one SAM3 pass over side-by-side frames (falls back to per-eye SAM3 if the halves disagree)')
+    parser.add_argument("--sbs", type=_parse_bool_arg, nargs='?', const=True, default=False, help='Process the full side-by-side frame as one SAM3/MatAnyone matte') # pipeline_ui.py
+    parser.add_argument('--sam3-sbs', type=_parse_bool_arg, nargs='?', const=True, default=False, help='Run one combined SAM3 seed pass, split the resulting masks, and matte each eye separately (falls back to per-eye SAM3 if the halves disagree)') # pipeline_ui.py
     parser.add_argument('--matanyone-version', type=str, default='v2', choices=['v1', 'v2'], help='Select MatAnyone runtime version')
     parser.add_argument('--ma2-mem-every', type=int, default=1, help='Override MatAnyone mem_every')
     parser.add_argument('--ma2-max-mem-frames', type=int, default=2, help='Override MatAnyone memory window in frames (works for v1 and v2)')
     parser.add_argument('--ma2-use-long-term', type=str, default='off', choices=['auto', 'on', 'off'], help='Override MatAnyone long-term memory ')
-    parser.add_argument('--overlay-color', type=str, default='0x00ff00', help='Background color for overlay (use 0x00ff00 for pure green)') # for ui
-    parser.add_argument('--overlay-mask', type=str, default=None, help='Write a composited video with a provided mask over the original source') # for ui
-    parser.add_argument('--alpha-packer', type=bool, default=False, help='Run alpha packer. Provide folder with video and mask (_mask.<ext>) for  input_path') # for ui
+    parser.add_argument('--overlay-color', type=str, default='0x00ff00', help='Background color for overlay (use 0x00ff00 for pure green)') 
+    parser.add_argument('--overlay-mask', type=str, default=None, help='Write a composited video with a provided mask over the original source') 
+    parser.add_argument('--alpha-packer', type=bool, default=False, help='Run alpha packer. Provide folder with video and mask (_mask.<ext>) for  input_path') 
     parser.add_argument('--decompose-alpha', '--decompose_alpha', dest='decompose_alpha', action='store_true', help='Reverse of alpha packer')
     parser.add_argument('--decompose-clean-mask', type=str, default='assets/black_mask.png', help='PNG overlay used to clean alpha payload regions')
     parser.add_argument('--save-mask', type=bool, default=False, help='Deprecated, ignored: the matte is always written as an HEVC mp4 next to the source (<name>_mask.mp4)')
-    parser.add_argument('--alpha', type=bool, default=False, help='Run alpha packer instead of overlay. --alpha <true|false>') # for ui
-    parser.add_argument('--all', type=bool, default=False, help='Run alpha packer and overlay. --all <true|false>') # for ui
-    parser.add_argument('--alpha-erode', type=int, default=1, help='Alpha pack matte choke (3x3 erosion passes at --alpha-ref-size payload size; 0 = off)')
-    parser.add_argument('--alpha-blur', type=float, default=2, help='Alpha pack matte feather (gblur sigma at --alpha-ref-size payload size; 0 = off)')
-    parser.add_argument('--alpha-contrast', type=float, default=2.0, help='Alpha pack matte contrast (default: 2.0 up to 2400px high, else 2.5; 1.0 = off)')
-    parser.add_argument('--alpha-gamma', type=float, default=1.2, help='Alpha pack matte gamma (default: 1.2 up to 2400px high, else 1.4; 1.0 = off)')
-    parser.add_argument('--alpha-ref-size', type=int, default=1024, help='Payload size in px that --alpha-erode/--alpha-blur refer to; they scale with the real payload size (0 = no scaling)')
+    parser.add_argument('--alpha', type=bool, default=False, help='Run alpha packer instead of overlay. --alpha <true|false>') 
+    parser.add_argument('--all', type=bool, default=False, help='Run alpha packer and overlay. --all <true|false>') 
+    parser.add_argument('--alpha-erode', type=int, default=0, help='Alpha pack matte choke, normalized to a 1024px payload (0 = off)') 
+    parser.add_argument('--alpha-blur', type=float, default=0, help='Alpha pack matte feather, normalized to a 1024px payload (0 = off)') 
+    parser.add_argument('--alpha-contrast', type=float, default=1.0, help='Alpha pack matte contrast (1.0 = off)') 
+    parser.add_argument('--alpha-gamma', type=float, default=1.0, help='Alpha pack matte gamma (1.0 = off)') 
     parser.add_argument('--alpha-tmix', type=int, default=1, help='Odd number of frames to average the matte over before packing (1 = off)')
-    parser.add_argument('--show-plots', type=bool, default=False, help='Sam3 mask plots will be displayed if True.')
-    parser.add_argument('--fisheye180', type=bool, default=False, help='Convert video or folder to SBS fisheye180. Works with alphapacker') # for ui
-    parser.add_argument('--keyframe-segments', action='store_true', help='Split at the video\'s own keyframes: one segment per keyframe-to-keyframe span (lengths vary; overrides --segment-frames/--segment-length) and seek without pre-roll decoding') # for ui
-    parser.add_argument('--segment-frames', type=int, default=None, metavar='N', help='Split into segments of exactly N frames each (overrides --segment-length; a final remainder shorter than N is kept as its own segment)') # for ui
-    parser.add_argument('--debug', type=int, default=None, help='Debug mode: process only the first N seconds') # for ui
+    parser.add_argument('--show-plots', type=bool, default=False, help='Sam3 mask plots will be displayed if True.') 
+    parser.add_argument('--fisheye180', type=bool, default=False, help='Convert video or folder to SBS fisheye180. Works with alphapacker') 
+    parser.add_argument('--keyframe-segments', action='store_true', help='Split at the video\'s own keyframes: one segment per keyframe-to-keyframe span (lengths vary; overrides --segment-frames/--segment-length) and seek without pre-roll decoding') 
+    parser.add_argument('--segment-frames', type=int, default=None, metavar='N', help='Split into segments of exactly N frames each (overrides --segment-length; a final remainder shorter than N is kept as its own segment)') 
+    parser.add_argument('--debug', type=int, default=None, help='Debug mode: process only the first N seconds') 
     args = parser.parse_args()
     args.matanyone_version = str(args.matanyone_version).lower()
 
+    if args.sbs and args.sam3_sbs:
+        parser.error('--sbs and --sam3-sbs are mutually exclusive')
     if args.debug is not None and args.debug <= 0:
         raise ValueError('--debug must be greater than 0')
     if args.ma2_mem_every is not None and args.ma2_mem_every < 1:
