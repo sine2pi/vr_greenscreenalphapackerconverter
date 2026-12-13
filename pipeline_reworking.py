@@ -784,7 +784,7 @@ def pack_video(
     output_path: str | None = None,
     sync_frames = None,
     progress_prefix: str = "[ALPHA] ",
-    erode: int = 0,
+    erode: float = 0.0,
     blur: float = 0.0,
     contrast: float = 1.0,
     gamma: float = 1.0,
@@ -1743,19 +1743,19 @@ class sam3_video_inference:
             if filled_count > 0:
                 print(f"Filled {filled_count} missing/weak SAM3 masks using temporal soft-mask interpolation")
 
-            for frame_path, soft_mask in zip(files, filled_masks):
-                alpha = ((soft_mask - 0.5) * 10.0 + 0.5).clamp(0.0, 1.0).mul(255).to(torch.uint8).numpy()
-                Image.fromarray(alpha, mode="L").save(frame_path.with_name(f"{frame_path.stem}_mask.png"))
-
             # for frame_path, soft_mask in zip(files, filled_masks):
-            #     alpha = (
-            #         soft_mask.clamp(0.0, 1.0)
-            #         .mul(255.0)
-            #         .round()
-            #         .to(torch.uint8)
-            #         .numpy()
-            #     )
+            #     alpha = ((soft_mask - 0.5) * 10.0 + 0.5).clamp(0.0, 1.0).mul(255).to(torch.uint8).numpy()
             #     Image.fromarray(alpha, mode="L").save(frame_path.with_name(f"{frame_path.stem}_mask.png"))
+
+            for frame_path, soft_mask in zip(files, filled_masks):
+                alpha = (
+                    soft_mask.clamp(0.0, 1.0)
+                    .mul(255.0)
+                    .round()
+                    .to(torch.uint8)
+                    .numpy()
+                )
+                Image.fromarray(alpha, mode="L").save(frame_path.with_name(f"{frame_path.stem}_mask.png"))
 
         shutil.rmtree(seq_dir, ignore_errors=True)
         tracker.predictor.shutdown()
