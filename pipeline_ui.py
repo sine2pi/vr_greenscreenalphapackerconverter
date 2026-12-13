@@ -19,12 +19,14 @@ class PipelineApp:
         self.log_queue = queue.Queue()
 
         self.input_var = tk.StringVar()
+        self.output_dir_var = tk.StringVar()
         self.overlay_mask_var = tk.StringVar()
         self.prompt_var = tk.StringVar(value="girl")
         self.matanyone_height_var = tk.StringVar(value="1024")
         self.sam3_height_var = tk.StringVar(value="1024")
         self.segment_length_var = tk.StringVar(value="1")
         self.segment_frames_var = tk.StringVar()
+        self.ma_correction_frames_var = tk.StringVar(value="0")
         self.debug_var = tk.StringVar()
         self.ignore_top_var = tk.StringVar(value="0.0")
         self.ignore_bottom_var = tk.StringVar(value="0.0")
@@ -109,6 +111,22 @@ class PipelineApp:
 
         operation_group = ttk.LabelFrame(self.form_frame, text="Output Mode", padding=8)
         operation_group.pack(fill="x", pady=4)
+        output_dir_row = ttk.Frame(operation_group)
+        output_dir_row.pack(fill="x", pady=(0, 4))
+        ttk.Label(
+            output_dir_row,
+            text="Final video directory (optional):",
+            width=28,
+            anchor="w",
+        ).pack(side="left")
+        ttk.Entry(output_dir_row, textvariable=self.output_dir_var).pack(
+            side="left", fill="x", expand=True, padx=4
+        )
+        ttk.Button(
+            output_dir_row,
+            text="Browse Dir...",
+            command=lambda: self.browse_directory(self.output_dir_var),
+        ).pack(side="left")
         operations = (
             ("Generate overlay video", "overlay"),
             ("Generate alpha-packed video", "alpha"),
@@ -151,6 +169,7 @@ class PipelineApp:
         segment_row.pack(fill="x", pady=2)
         self._label_entry(segment_row, "Segment seconds:", self.segment_length_var, 8)
         self._label_entry(segment_row, "Segment frames (optional):", self.segment_frames_var, 8)
+        self._label_entry(segment_row, "MatAnyone correction frames:", self.ma_correction_frames_var, 8)
         self._label_entry(segment_row, "Debug seconds (optional):", self.debug_var, 8)
         ttk.Checkbutton(
             model_group,
@@ -280,12 +299,14 @@ class PipelineApp:
     def _track_changes(self):
         variables = (
             self.input_var,
+            self.output_dir_var,
             self.overlay_mask_var,
             self.prompt_var,
             self.matanyone_height_var,
             self.sam3_height_var,
             self.segment_length_var,
             self.segment_frames_var,
+            self.ma_correction_frames_var,
             self.debug_var,
             self.ignore_top_var,
             self.ignore_bottom_var,
@@ -312,6 +333,11 @@ class PipelineApp:
             raise ValueError("Select an existing video or folder.")
 
         command = [sys.executable, str(PIPELINE_PATH), input_path]
+        output_dir = self.output_dir_var.get().strip()
+        if validate and output_dir and os.path.exists(output_dir) and not os.path.isdir(output_dir):
+            raise ValueError("Final video output directory must be a directory.")
+        if output_dir:
+            command.extend(["--output-dir", output_dir])
         command.extend(["--prompt", self.prompt_var.get().strip() or "agirl"])
 
         int_values = (
@@ -349,10 +375,13 @@ class PipelineApp:
 
         for flag, raw, label in (
             ("--segment-frames", self.segment_frames_var.get(), "Segment frames"),
+            ("--ma-correction-frames", self.ma_correction_frames_var.get(), "MatAnyone correction frames"),
             ("--debug", self.debug_var.get(), "Debug seconds"),
         ):
-            if raw.strip():
-                value = self._parse_number(raw, int, 1, label, validate)
+            if raw.strip() and (flag != "--ma-correction-frames" or raw.strip() != "0"):
+                value = self._parse_number(
+                    raw, int, 0 if flag == "--ma-correction-frames" else 1, label, validate
+                )
                 if value is not None:
                     command.extend([flag, str(value)])
 
