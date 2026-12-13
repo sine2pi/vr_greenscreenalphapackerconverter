@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import List
 from omegaconf import open_dict
 from sam3.model_builder import build_sam3_predictor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from sam3.visualization_utils import load_frame, prepare_masks_for_visualization, visualize_formatted_frame_output
 
@@ -33,6 +33,12 @@ class SegmentInfo:
     right_mask_path: str = ''
     sbs_frame_path: str = ''
     sbs_mask_path: str = ''
+    left_correction_frame_paths: dict[int, str] = field(default_factory=dict)
+    right_correction_frame_paths: dict[int, str] = field(default_factory=dict)
+    sbs_correction_frame_paths: dict[int, str] = field(default_factory=dict)
+    left_correction_mask_paths: dict[int, str] = field(default_factory=dict)
+    right_correction_mask_paths: dict[int, str] = field(default_factory=dict)
+    sbs_correction_mask_paths: dict[int, str] = field(default_factory=dict)
     video_path: str = ''
 
 _matanyone_is_first_status = True
@@ -482,6 +488,132 @@ def extract_first_frame(video_path: str, start: float, end: float, w: int, h: in
 
     result = subprocess.run(cmd, capture_output=True, text=True)
 
+def _selected_frames_expr(frame_indices: list[int]) -> str:
+    if not frame_indices:
+        raise ValueError("Cannot build a frame selection expression without frames")
+
+    if len(frame_indices) == 1:
+        return f'eq(n\\,{frame_indices[0]})'
+
+    steps = {b - a for a, b in zip(frame_indices, frame_indices[1:])}
+    if len(steps) == 1:
+        step = steps.pop()
+        first = frame_indices[0]
+        last = frame_indices[-1]
+        return f'between(n\\,{first}\\,{last})*not(mod(n-{first}\\,{step}))'
+
+    return '+'.join(f'eq(n\\,{idx})' for idx in frame_indices)
+
+def extract_seed_frames(
+        video_path: str,
+        frames_dir: Path,
+        mask_segments: List[SegmentInfo],
+        data: dict,
+        width: int,
+        height: int,
+        sbs: bool,
+        correction_frames: int = 0,
+) -> None:
+    anchors = []
+    for seg in mask_segments:
+        start = round(seg.start_time * data['fps'])
+        end = round(seg.end_time * data['fps'])
+        anchors.append((seg, 0, start))
+        if correction_frames > 0:
+            for local_frame in range(correction_frames, end - start, correction_frames):
+                anchors.append((seg, local_frame, start + local_frame))
+
+    frame_indices = [source_frame for _, _, source_frame in anchors]
+    if frame_indices != sorted(frame_indices):
+        raise RuntimeError("Segments must be ordered by source frame before extraction")
+    if len(set(frame_indices)) != len(anchors):
+        raise RuntimeError("Multiple segments resolve to the same source frame")
+
+    select_expr = _selected_frames_expr(frame_indices)
+    if sbs:
+        output_filter = '[selected]null[output]'
+    else:
+        output_filter = (
+            f'[selected]split=2[left][right];'
+            f'[left]crop={height}:{height}:0:0[left_output];'
+            f'[right]crop={height}:{height}:{height}:0[right_output]'
+        )
+
+    graph = (
+        f"[0:v]select='{select_expr}',"
+        f"scale={width}:{height}:flags=bicubic:in_color_matrix=bt709,"
+        "format=rgb24[selected];"
+        f"{output_filter}"
+    )
+    graph_file = frames_dir / '_seed_frames_filter.txt'
+
+    if sbs:
+        output_paths = [frames_dir / 'seed%06d_sbs.png']
+        maps = ['[output]']
+    else:
+        output_paths = [
+            frames_dir / 'seed%06d_l.png',
+            frames_dir / 'seed%06d_r.png',
+        ]
+        maps = ['[left_output]', '[right_output]']
+
+    cmd = [
+        FFMPEG_BIN, '-y', '-v', 'error', '-hwaccel', 'auto', '-i', video_path,
+    ]
+    if len(graph) <= 24_000:
+        cmd += ['-filter_complex', graph]
+    else:
+        graph_file.write_text(graph, encoding='utf-8')
+        cmd += ['-/filter_complex', str(graph_file)]
+    for output_map, output_path in zip(maps, output_paths):
+        cmd += [
+            '-map', output_map,
+            '-frames:v', str(len(frame_indices)),
+            '-fps_mode', 'passthrough',
+            '-start_number', '0',
+            '-compression_level', '1',
+            str(output_path),
+        ]
+
+    started = time.perf_counter()
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True)
+    finally:
+        graph_file.unlink(missing_ok=True)
+
+    if result.returncode != 0:
+        detail = result.stderr.strip() or 'unknown FFmpeg error'
+        raise RuntimeError(f'Seed-frame extraction failed: {detail}')
+
+    for output_index, (seg, local_frame, _) in enumerate(anchors):
+        if sbs:
+            frame_path = str(frames_dir / f'seed{output_index:06d}_sbs.png')
+            if local_frame == 0:
+                seg.sbs_frame_path = frame_path
+            else:
+                seg.sbs_correction_frame_paths[local_frame] = frame_path
+            expected = [Path(frame_path)]
+        else:
+            left_path = str(frames_dir / f'seed{output_index:06d}_l.png')
+            right_path = str(frames_dir / f'seed{output_index:06d}_r.png')
+            if local_frame == 0:
+                seg.left_frame_path = left_path
+                seg.right_frame_path = right_path
+            else:
+                seg.left_correction_frame_paths[local_frame] = left_path
+                seg.right_correction_frame_paths[local_frame] = right_path
+            expected = [Path(left_path), Path(right_path)]
+
+        missing = next((path for path in expected if not path.exists()), None)
+        if missing is not None:
+            raise RuntimeError(f'Seed-frame extraction produced no file for segment {seg.index}: {missing}')
+
+    print(
+        f"Extracted {len(anchors)} SAM3 reference frame"
+        f"{'s' if len(anchors) != 1 else ''} in "
+        f"{time.perf_counter() - started:.1f}s"
+    )
+
 def overlay_path(source_video: str, output_path: str) -> str:
 
     source_path = Path(source_video).expanduser()
@@ -495,6 +627,16 @@ def overlay_path(source_video: str, output_path: str) -> str:
         return str(target_path)
     
     return str(target_path.with_suffix('.mp4'))
+
+def final_video_path(default_path: str | Path, output_dir: str | None = None) -> Path:
+    default_path = Path(default_path).expanduser().resolve()
+    if output_dir:
+        output_dir_path = Path(output_dir).expanduser().resolve()
+        if output_dir_path.exists() and not output_dir_path.is_dir():
+            raise NotADirectoryError(f'Final output path is not a directory: {output_dir_path}')
+        output_dir_path.mkdir(parents=True, exist_ok=True)
+        return output_dir_path / default_path.name
+    return default_path
 
 def _output_duration(data: dict, video_args: argparse.Namespace | None) -> float:
     if video_args is None:
@@ -654,7 +796,7 @@ def pack_video(
 
     if not output_path:
         base, ext = os.path.splitext(video_path)
-        output_path = f"{base}{'F180_FISHEYE' if fisheye else ''}_alpha{ext}"
+        output_path = f"{base}{'F180_FISHEYE' if fisheye else ''}_ALPHA{ext}"
 
     actual_mask = mask_path
     synced_tmp = None
@@ -696,7 +838,7 @@ def pack_video(
         extra_inputs = ["-i", black_png]
     else:
         mdata = info(actual_mask)
-        # Re-time both inputs to exact N/fps (like fisheye_chain) so overlay never pairs a frame with its neighbour's mask
+
         fisheye_parts = [
             f"[0:v]fps={data['fps']},setpts=N/({data['fps']}*TB)[vsrc]",
             f"[1:v]fps={mdata['fps']},setpts=N/({mdata['fps']}*TB)[msrc]",
@@ -783,7 +925,20 @@ def packer(input_path, video_args=None, mask_path=None) -> int:
     processed = []
     
     for (video_path, mask_path) in input_pairs:
-        packed_path = pack_video(str(video_path), str(mask_path), video_args=video_args, fisheye=bool(video_args.fisheye180), **_alpha_pack_params(video_args))
+        suffix = 'F180_FISHEYE_alpha' if video_args.fisheye180 else 'alpha'
+        default_output = video_path.with_name(f'{video_path.stem}_{suffix}{video_path.suffix}')
+        output_path = final_video_path(
+            default_output,
+            getattr(video_args, 'output_dir', None),
+        )
+        packed_path = pack_video(
+            str(video_path),
+            str(mask_path),
+            output_path=str(output_path),
+            video_args=video_args,
+            fisheye=bool(video_args.fisheye180),
+            **_alpha_pack_params(video_args),
+        )
         processed.append((str(video_path), str(mask_path), packed_path))
         print()
 
@@ -799,7 +954,7 @@ def packer(input_path, video_args=None, mask_path=None) -> int:
 def _decomp_paths(packed_video: Path) -> tuple[Path, Path]:
     stem = packed_video.stem
 
-    if stem.endswith('_alpha'):
+    if stem.endswith('_ALPHA'):
         base_stem = stem[:-6]
     else:
         base_stem = f'{stem}_decomposed'
@@ -914,14 +1069,20 @@ def alpha_decomp(
     print(f"Decomposed mask: {mask_out}")
     return str(video_out), str(mask_out)
 
-def decompose_alpha(input_path: str, cleanup_mask_path: str | None = None) -> int:
+def decompose_alpha(
+    input_path: str,
+    cleanup_mask_path: str | None = None,
+    output_dir: str | None = None,
+) -> int:
     packed_videos = _input_videos(input_path)
     outputs: list[tuple[str, str, str]] = []
 
     for index, packed_video in enumerate(packed_videos, 1):
         print(f"[{index}/{len(packed_videos)}] Decompose: {packed_video.name}")
+        default_video_out, _ = _decomp_paths(packed_video)
         video_out, mask_out = alpha_decomp(
             str(packed_video),
+            video_output=str(final_video_path(default_video_out, output_dir)),
             cleanup_mask_path=cleanup_mask_path,
         )
         outputs.append((str(packed_video), video_out, mask_out))
@@ -1184,7 +1345,7 @@ class sam3_video_inference:
     def blank_ignored(self, session_id):
         fracs = self._ignore_fracs()
         state = self.predictor._get_session(session_id)["state"]
-        tensors = state["input_batch"].img_batch.tensors
+        tensors = state["input_batch"]
         self.video_args.static_mask = self._compute_static_mask(tensors)
         static = self.video_args.static_mask
 
@@ -1284,7 +1445,7 @@ class sam3_video_inference:
 
         print(f'is_success: {is_success["is_success"]}')
 
-        self.blank_ignored(session_id)
+        # self.blank_ignored(session_id)
 
         if add_box and not sub_box:
             boxes = np.array([[W  * 0.1, H * 0.1, W  * 0.8, H * 0.8]])
@@ -1607,38 +1768,72 @@ class sam3_video_inference:
         cls.run(str(frames_dir), video_args)
 
         for seg in mask_segments:
-            for frame_path, tag in ((seg.left_frame_path, 'l'), (seg.right_frame_path, 'r'), (seg.sbs_frame_path, 'sbs')):
+            frame_paths = [
+                (0, seg.left_frame_path, 'l'),
+                (0, seg.right_frame_path, 'r'),
+                (0, seg.sbs_frame_path, 'sbs'),
+            ]
+            frame_paths.extend(
+                (local_frame, path, 'l')
+                for local_frame, path in seg.left_correction_frame_paths.items()
+            )
+            frame_paths.extend(
+                (local_frame, path, 'r')
+                for local_frame, path in seg.right_correction_frame_paths.items()
+            )
+            frame_paths.extend(
+                (local_frame, path, 'sbs')
+                for local_frame, path in seg.sbs_correction_frame_paths.items()
+            )
+            for local_frame, frame_path, tag in frame_paths:
                 if not frame_path:
                     continue
                 base = os.path.splitext(os.path.basename(frame_path))[0]
                 mask_src = frames_dir / f'{base}_mask.png'
 
                 if mask_src.exists():
-                    final_mask_path = str(masks_dir / f'seg{seg.index:02d}_{tag}_mask.png')
+                    suffix = '' if local_frame == 0 else f'_c{local_frame:06d}'
+                    final_mask_path = str(masks_dir / f'seg{seg.index:02d}_{tag}{suffix}_mask.png')
                     shutil.move(str(mask_src), final_mask_path)
-                    setattr(seg, {'l': 'left', 'r': 'right', 'sbs': 'sbs'}[tag] + '_mask_path', final_mask_path)
+                    eye = {'l': 'left', 'r': 'right', 'sbs': 'sbs'}[tag]
+                    if local_frame == 0:
+                        setattr(seg, f'{eye}_mask_path', final_mask_path)
+                    else:
+                        getattr(seg, f'{eye}_correction_mask_paths')[local_frame] = final_mask_path
 
         return mask_segments
 
     @classmethod
     def seed_masks_sbs(cls, video_args, sbs_dir, masks_dir, mask_segments):
         sbs_dir.mkdir(parents=True, exist_ok=True)
-        candidates = [s for s in mask_segments if s.left_frame_path and s.right_frame_path]
+        anchors = []
+        for seg in mask_segments:
+            pairs = [(0, seg.left_frame_path, seg.right_frame_path)]
+            pairs.extend(
+                (local_frame, left_path, seg.right_correction_frame_paths[local_frame])
+                for local_frame, left_path in seg.left_correction_frame_paths.items()
+                if local_frame in seg.right_correction_frame_paths
+            )
+            for local_frame, left_path, right_path in pairs:
+                if left_path and right_path:
+                    anchors.append((seg, local_frame, left_path, right_path))
 
-        for seg in candidates:
-            with Image.open(seg.left_frame_path) as left, Image.open(seg.right_frame_path) as right:
+        for seg, local_frame, left_path, right_path in anchors:
+            with Image.open(left_path) as left, Image.open(right_path) as right:
                 sbs = Image.new('RGB', (left.width + right.width, max(left.height, right.height)))
                 sbs.paste(left.convert('RGB'), (0, 0))
                 sbs.paste(right.convert('RGB'), (left.width, 0))
-                sbs.save(sbs_dir / f'seg{seg.index:02d}_sbs.png', compress_level=1)
+                base = Path(left_path).stem.removesuffix('_l')
+                sbs.save(sbs_dir / f'{base}_sbs.png', compress_level=1)
 
         cls.run(str(sbs_dir), video_args)
 
-        failed = []
-        for seg in candidates:
-            mask_src = sbs_dir / f'seg{seg.index:02d}_sbs_mask.png'
+        failed_segments = set()
+        for seg, local_frame, left_path, right_path in anchors:
+            base = Path(left_path).stem.removesuffix('_l')
+            mask_src = sbs_dir / f'{base}_sbs_mask.png'
             if not mask_src.exists():
-                failed.append(seg)
+                failed_segments.add(seg.index)
                 continue
 
             with Image.open(mask_src) as mask_image:
@@ -1648,19 +1843,24 @@ class sam3_video_inference:
             areas = {name: int((half > 127).sum()) for name, half in halves.items()}
 
             if min(areas.values()) == 0 or min(areas.values()) < 0.5 * max(areas.values()):
-                print(f"seg{seg.index:02d}: SBS mask halves disagree (areas L={areas['left']} R={areas['right']}), using per-eye SAM3")
-                failed.append(seg)
+                print(f"seg{seg.index:02d} frame {local_frame}: SBS mask halves disagree "
+                      f"(areas L={areas['left']} R={areas['right']}), using per-eye SAM3")
+                failed_segments.add(seg.index)
                 continue
 
             for name, half in halves.items():
-                final_mask_path = str(masks_dir / f'seg{seg.index:02d}_{name}_mask.png')
+                suffix = '' if local_frame == 0 else f'_c{local_frame:06d}'
+                final_mask_path = str(masks_dir / f'seg{seg.index:02d}_{name[0]}{suffix}_mask.png')
                 half_image = Image.fromarray(half)
                 if half_image.size != (height, height):
                     half_image = half_image.resize((height, height), Image.Resampling.BICUBIC)
                 half_image.save(final_mask_path)
-                setattr(seg, f'{name}_mask_path', final_mask_path)
+                if local_frame == 0:
+                    setattr(seg, f'{name}_mask_path', final_mask_path)
+                else:
+                    getattr(seg, f'{name}_correction_mask_paths')[local_frame] = final_mask_path
 
-        return failed
+        return [seg for seg in mask_segments if seg.index in failed_segments]
 
 def _update_status(op_num: int, total_ops: int, label: str, duration: float) -> None:
     global _matanyone_is_first_status
@@ -1806,7 +2006,16 @@ def _matanyone_crop_box(h, w, fracs, static, mult=16):
     c0, c1 = span(int(cols[0]), int(cols[-1]), w)
     return None if (r1 - r0) * (c1 - c0) >= h * w else (r0, r1, c0, c1)
 
-def _matanyone_process_segment(matanyone_model, device, inference_core, frames, mask_path, video_args, verbose=False) -> torch.Tensor:
+def _matanyone_process_segment(
+        matanyone_model,
+        device,
+        inference_core,
+        frames,
+        mask_path,
+        video_args,
+        correction_mask_paths=None,
+        verbose=False,
+) -> torch.Tensor:
     n_warmup = video_args.warmup
     max_size = video_args.matanyone_height
     r_erode = video_args.erode
@@ -1819,27 +2028,35 @@ def _matanyone_process_segment(matanyone_model, device, inference_core, frames, 
     frames = torch.cat([repeated_frames, frames], dim=0)
     length = frames.shape[0]
 
-    with Image.open(mask_path) as mask_image:
-        mask = torch.from_numpy(np.asarray(mask_image.convert('L')).copy()).float().to(device)
+    def load_mask(path):
+        with Image.open(path) as mask_image:
+            loaded = torch.from_numpy(np.asarray(mask_image.convert('L')).copy()).float().to(device)
 
-    if r_dilate != 0:
-        mask = gen_dilate(mask, r_dilate, r_dilate)
-    if r_erode != 0:
-        mask = gen_erosion(mask, r_erode, r_erode)
+        if r_dilate != 0:
+            loaded = gen_dilate(loaded, r_dilate, r_dilate)
+        if r_erode != 0:
+            loaded = gen_erosion(loaded, r_erode, r_erode)
 
-    if mask.shape != tuple(frames.shape[-2:]):
-        if video_args.debug is not None:
-            print(f"Mask shape before interpolation: {mask.shape}")
- 
-        if max_size > 0:
-            mask = F.interpolate(
-                mask.unsqueeze(0).unsqueeze(0),
-                size=tuple(frames.shape[-2:]),
-                mode="bilinear",
-                align_corners=False,
-            )[0, 0]
-        if video_args.debug is not None:
-            print(f"Mask shape after interpolation: {mask.shape}")
+        if loaded.shape != tuple(frames.shape[-2:]):
+            if video_args.debug is not None:
+                print(f"Mask shape before interpolation: {loaded.shape}")
+
+            if max_size > 0:
+                loaded = F.interpolate(
+                    loaded.unsqueeze(0).unsqueeze(0),
+                    size=tuple(frames.shape[-2:]),
+                    mode="bilinear",
+                    align_corners=False,
+                )[0, 0]
+            if video_args.debug is not None:
+                print(f"Mask shape after interpolation: {loaded.shape}")
+        return loaded
+
+    mask = load_mask(mask_path)
+    correction_masks = {
+        local_frame: load_mask(path)
+        for local_frame, path in (correction_mask_paths or {}).items()
+    }
 
     objects = [1]
     phas = []
@@ -1862,6 +2079,10 @@ def _matanyone_process_segment(matanyone_model, device, inference_core, frames, 
         r0, r1, c0, c1 = crop
         frames = frames[..., r0:r1, c0:c1]
         mask = mask[r0:r1, c0:c1]
+        correction_masks = {
+            local_frame: correction[r0:r1, c0:c1]
+            for local_frame, correction in correction_masks.items()
+        }
 
         if video_args.debug is not None:
             print(f"--crop-matanyone: matting {r1 - r0}x{c1 - c0} of {full_hw[0]}x{full_hw[1]} ({(r1 - r0) * (c1 - c0) / (full_hw[0] * full_hw[1]) * 100:.0f}% of area)")
@@ -1870,7 +2091,16 @@ def _matanyone_process_segment(matanyone_model, device, inference_core, frames, 
         for ti in tqdm.tqdm(range(length)):
             image = frames[ti].to(device).float() / 255.
 
-            if ti == 0:
+            local_frame = ti - n_warmup
+            if local_frame > 0 and local_frame in correction_masks:
+                processor.clear_non_permanent_memory()
+                processor.memory.clear_sensory_memory()
+                output_prob = processor.step(
+                    image,
+                    correction_masks[local_frame],
+                    objects=objects,
+                )
+            elif ti == 0:
                 output_prob = processor.step(image, mask, objects=objects)
                 output_prob = processor.step(image, first_frame_pred=True, force_permanent=False)
 
@@ -1953,12 +2183,13 @@ def matanyone(
     output_mask = str(Path(video_args.video_path).with_name(f'{Path(video_args.video_path).stem}_mask{MASK_OUT_EXT}'))
     writer = MaskWriter(output_mask, data['fps_str'])
 
-    def matte(seg, eye, frames, mask_path, op):
+    def matte(seg, eye, frames, mask_path, op, correction_masks=None):
         nonlocal first
         _update_status(op, total * 2, f'seg{seg.index:02d}_{eye}', seg.end_time - seg.start_time)
         pha = _matanyone_process_segment(
             matanyone_model, device, inference_core,
-            frames, mask_path, video_args, verbose=first)
+            frames, mask_path, video_args,
+            correction_mask_paths=correction_masks, verbose=first)
         first = False
         return pha
 
@@ -1968,14 +2199,23 @@ def matanyone(
                 t0 = time.perf_counter()
                 frames = decode_segment(video_args.video_path, seg.start_time, seg.end_time, th * 2, th, keyframe_start)
                 print(f"seg{seg.index:02d}: decoded {len(frames)} frames in {time.perf_counter() - t0:.1f}s")
-                left_pha = matte(seg, 'left', frames[..., :th], seg.left_mask_path, n * 2 + 1)
-                right_pha = matte(seg, 'right', frames[..., th:], seg.right_mask_path, n * 2 + 2)
+                left_pha = matte(
+                    seg, 'left', frames[..., :th], seg.left_mask_path,
+                    n * 2 + 1, seg.left_correction_mask_paths,
+                )
+                right_pha = matte(
+                    seg, 'right', frames[..., th:], seg.right_mask_path,
+                    n * 2 + 2, seg.right_correction_mask_paths,
+                )
                 del frames
 
                 pha = torch.cat([left_pha, right_pha], dim=-1)
             else:
                 frames = decode_segment(video_args.video_path, seg.start_time, seg.end_time, th * 2, th, keyframe_start)
-                pha = matte(seg, 'sbs', frames, seg.sbs_mask_path, n * 2 + 1)
+                pha = matte(
+                    seg, 'sbs', frames, seg.sbs_mask_path,
+                    n * 2 + 1, seg.sbs_correction_mask_paths,
+                )
                 del frames
 
             t0 = time.perf_counter()
@@ -2037,11 +2277,14 @@ def process_video(video_path, args: argparse.Namespace, temp_root: Path) -> str:
     run_all = video_args.all
 
     if video_args.overlay_mask is not None:
-        overlay_target = str(Path(video_path).with_name(f"{video_name}_overlay.mp4"))
+        overlay_target = final_video_path(
+            Path(video_path).with_name(f"{video_name}_overlay.mp4"),
+            getattr(video_args, 'output_dir', None),
+        )
         overlay_video = mask_overlay(
             video_path,
             overlay_mask,
-            overlay_target,
+            str(overlay_target),
             background_color=video_args.overlay_color,
             video_args=video_args,
             data=data,
@@ -2115,7 +2358,10 @@ def process_video(video_path, args: argparse.Namespace, temp_root: Path) -> str:
         mask_overlay(
             video_path,
             master_mask,
-            output_path = str(Path(video_path).with_name(f"{video_name}_overlay.mp4")),
+            output_path=str(final_video_path(
+                Path(video_path).with_name(f"{video_name}_overlay.mp4"),
+                getattr(video_args, 'output_dir', None),
+            )),
             background_color=video_args.overlay_color,
             video_args=video_args,
             )
@@ -2131,7 +2377,10 @@ def process_video(video_path, args: argparse.Namespace, temp_root: Path) -> str:
         mask_overlay(
             video_path,
             master_mask,
-            output_path = str(Path(video_path).with_name(f"{video_name}_overlay.mp4")),
+            output_path=str(final_video_path(
+                Path(video_path).with_name(f"{video_name}_overlay.mp4"),
+                getattr(video_args, 'output_dir', None),
+            )),
             background_color=video_args.overlay_color,
             video_args=video_args,
             )
@@ -2213,28 +2462,20 @@ def extract_segments(
 
 ) -> List[SegmentInfo]:
 
-    for seg in segments:
-        dur = seg.end_time - seg.start_time
     print(f'Total: {len(segments)} segments')
 
     th = video_args.matanyone_height
-    keyframe_start = bool(getattr(video_args, 'keyframe_segments', False))
-
-    for i, seg in enumerate(mask_segments):
-        seg_t0 = time.perf_counter()
-
-        if video_args.sbs:
-            seg.sbs_frame_path = str(frames_dir / f'seg{seg.index:02d}_sbs.png')
-            extract_first_frame(video_args.video_path, seg.start_time, seg.end_time, th * 2, th,
-                                [(seg.sbs_frame_path, '')], keyframe_start)
-        else:
-            seg.left_frame_path = str(frames_dir / f'seg{seg.index:02d}_l.png')
-            seg.right_frame_path = str(frames_dir / f'seg{seg.index:02d}_r.png')
-            extract_first_frame(video_args.video_path, seg.start_time, seg.end_time, th * 2, th,
-                                [(seg.left_frame_path, f'crop={th}:{th}:0:0'),
-                                 (seg.right_frame_path, f'crop={th}:{th}:{th}:0')], keyframe_start)
-        if video_args.debug is not None:
-            print(f'[timing] segment {seg.index} extract: {time.perf_counter() - seg_t0:.2f}s')
+    if mask_segments:
+        extract_seed_frames(
+            video_args.video_path,
+            frames_dir,
+            mask_segments,
+            data,
+            th * 2,
+            th,
+            bool(video_args.sbs),
+            int(getattr(video_args, 'ma_correction_frames', 0) or 0),
+        )
     return mask_segments
 
 def _parse_bool_arg(value: str | bool) -> bool:
@@ -2252,11 +2493,19 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="VR Video Masking and things and stuff")
     parser.add_argument("--model", type=str, default="sam3.1")
     parser.add_argument("input_path", type=str, default="videos") 
+    parser.add_argument("--output-dir", type=str, default=None, help="Write final overlay/alpha/decomposed videos to this directory; generated masks and intermediates remain next to the source")
     parser.add_argument("--matanyone-height", type=int, default=1024) 
     parser.add_argument("--sam3-height", type=int, default=1024) 
     parser.add_argument("--sam3-chunk", type=int, default=600, help="Max frames per SAM3 session (frees GPU memory between chunks)")
     parser.add_argument("--sam3-carry", type=int, default=0, choices=[0, 1], help="1 = seed each new SAM3 chunk from the previous chunk's last frame/mask (no cold restart at chunk boundaries)")
     parser.add_argument("--segment-length", type=float, default=1) 
+    parser.add_argument(
+        "--ma-correction-frames",
+        type=int,
+        default=0,
+        metavar="N",
+        help="Inject a precomputed SAM3 correction into MatAnyone every N frames within each segment (0 disables)",
+    )
     parser.add_argument("--erode", type=int, default=0) 
     parser.add_argument("--dilate", type=int, default=0) 
     parser.add_argument("--prompt", type=str, default="agirl") 
@@ -2277,8 +2526,8 @@ def main() -> int:
     parser.add_argument("--sbs", type=_parse_bool_arg, nargs='?', const=True, default=False, help='Process the full side-by-side frame as one SAM3/MatAnyone matte') # pipeline_ui.py
     parser.add_argument('--sam3-sbs', type=_parse_bool_arg, nargs='?', const=True, default=False, help='Run one combined SAM3 seed pass, split the resulting masks, and matte each eye separately (falls back to per-eye SAM3 if the halves disagree)') # pipeline_ui.py
     parser.add_argument('--matanyone-version', type=str, default='v2', choices=['v1', 'v2'], help='Select MatAnyone runtime version')
-    parser.add_argument('--ma2-mem-every', type=int, default=1, help='Override MatAnyone mem_every')
-    parser.add_argument('--ma2-max-mem-frames', type=int, default=2, help='Override MatAnyone memory window in frames (works for v1 and v2)')
+    parser.add_argument('--ma2-mem-every', type=int, default=5, help='Override MatAnyone mem_every')
+    parser.add_argument('--ma2-max-mem-frames', type=int, default=5, help='Override MatAnyone memory window in frames (works for v1 and v2)')
     parser.add_argument('--ma2-use-long-term', type=str, default='off', choices=['auto', 'on', 'off'], help='Override MatAnyone long-term memory ')
     parser.add_argument('--overlay-color', type=str, default='0x00ff00', help='Background color for overlay (use 0x00ff00 for pure green)') 
     parser.add_argument('--overlay-mask', type=str, default=None, help='Write a composited video with a provided mask over the original source') 
@@ -2307,6 +2556,8 @@ def main() -> int:
         raise ValueError('--debug must be greater than 0')
     if args.ma2_mem_every is not None and args.ma2_mem_every < 1:
         raise ValueError('--ma2-mem-every must be >= 1')
+    if args.ma_correction_frames < 0:
+        raise ValueError('--ma-correction-frames must be >= 0')
     if args.ma2_max_mem_frames is not None and args.ma2_max_mem_frames < 2:
         raise ValueError('--ma2-max-mem-frames must be >= 2')
     if args.ma2_use_long_term == 'auto':
@@ -2320,7 +2571,11 @@ def main() -> int:
         cleanup_mask = args.decompose_clean_mask
         if cleanup_mask is not None and str(cleanup_mask).strip().lower() in {'none', 'off', 'false', '0'}:
             cleanup_mask = None
-        return decompose_alpha(args.input_path, cleanup_mask_path=cleanup_mask)
+        return decompose_alpha(
+            args.input_path,
+            cleanup_mask_path=cleanup_mask,
+            output_dir=args.output_dir,
+        )
 
     video_paths = _input_videos(args.input_path)
     temp_root = Path('temp_pipeline')
