@@ -14,7 +14,7 @@ was trained. If a pretrained checkpoint is used, changing the booleans or
 dimensions here may either require matching weights or alter behavior in ways
 the checkpoint was not trained to support. 
 
-However, I have placed a few safeguards which should help in some if not most cases. Also, the architecture has changed more than a little since I've been working on this as you may have noticed changes to the rope implimention and attention mechanisms. I found some janky shit pulled by Meta in the later, which I removed, and only applies to those of you trying to use FA3. Lastly, sam3 and sam3.1 in there native forms are not trainable. If you find fine-tuned version be suspect.  
+However, I have placed a few safeguards which should help in some if not most cases. Also, the architecture has changed more than a little since I've been working on this as you may have noticed changes to the rope implimention and attention mechanisms. I found some janky shit pulled by Meta in the later, which I removed, and only applies to those of you trying to use FA3. Lastly, sam3 and sam3.1 in there native forms are not trainable. If you find fine-tuned version be suspect.  Another lastly, the pipeline script selects for probabilities that are suitable for this project's needs and detection of 1 object (the girl in the middle of the frame) is default so setting detection ratios of sam to low as they go is ideal since it will only pick 1 in the end anyway. If set higher it might not find anything then you will throw a bucket error because it's empty.
 
 
 ## Terms
