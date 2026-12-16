@@ -3,7 +3,7 @@
 These options control how SAM3 finds objects, follows them between frames, and
 cleans up their output masks. This document describes the values currently set
 in `sam3/model_builder.py`; those values are not necessarily the model's
-built-in defaults.
+built-in defaults. There really isn't a good easily accessible source of this information that I am aware of. Everything has been trial and error for the most part. 
 
 ### A note about model-versus-pipeline settings
 
@@ -12,7 +12,9 @@ for a particular video, such as score thresholds, cleanup, and reconditioning.
 Most options in this architecture section were chosen together when the model
 was trained. If a pretrained checkpoint is used, changing the booleans or
 dimensions here may either require matching weights or alter behavior in ways
-the checkpoint was not trained to support. However, I have placed a few safeguards which should help in some if not most cases. Also, the architecture has changed more than a little since I've been working on this as you may have noticed changes to the rope implimention and attention mechanisms. I found some janky shit pulled by Meta in the later, which I removed. 
+the checkpoint was not trained to support. 
+
+However, I have placed a few safeguards which should help in some if not most cases. Also, the architecture has changed more than a little since I've been working on this as you may have noticed changes to the rope implimention and attention mechanisms. I found some janky shit pulled by Meta in the later, which I removed, and only applies to those of you trying to use FA3. Lastly, sam3 and sam3.1 in there native forms are not trainable. If you find fine-tuned version be suspect.  
 
 
 ## Terms
