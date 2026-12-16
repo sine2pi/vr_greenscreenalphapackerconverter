@@ -5,6 +5,16 @@ cleans up their output masks. This document describes the values currently set
 in `sam3/model_builder.py`; those values are not necessarily the model's
 built-in defaults.
 
+### A note about model-versus-pipeline settings
+
+The first reference table contains pipeline controls that are reasonable to tune
+for a particular video, such as score thresholds, cleanup, and reconditioning.
+Most options in this architecture section were chosen together when the model
+was trained. If a pretrained checkpoint is used, changing the booleans or
+dimensions here may either require matching weights or alter behavior in ways
+the checkpoint was not trained to support. However, I have placed a few safeguards which should help in some if not most cases. Also, the architecture has changed more than a little since I've been working on this as you may have noticed changes to the rope implimention and attention mechanisms. I found some janky shit pulled by Meta in the later, which I removed. 
+
+
 ## Terms
 
 - **Detection:** A proposed object found in one frame, usually consisting of a
@@ -156,11 +166,4 @@ for one prompt. A later step chooses one using predicted quality and stability.
 | `max_num_objects` | `max_num_objects` | The caller-controlled ceiling on active tracked objects. For this pipeline, use `1` when the video intentionally contains only one target. |
 | `num_obj_for_compile` | `num_obj_for_compile` | The representative object count used to build compiled execution shapes. It affects compilation and static-shape caching, not necessarily the absolute runtime object limit. |
 
-### A note about model-versus-pipeline settings
 
-The first reference table contains pipeline controls that are reasonable to tune
-for a particular video, such as score thresholds, cleanup, and reconditioning.
-Most options in this architecture section were chosen together when the model
-was trained. If a pretrained checkpoint is used, changing the booleans or
-dimensions here may either require matching weights or alter behavior in ways
-the checkpoint was not trained to support.
