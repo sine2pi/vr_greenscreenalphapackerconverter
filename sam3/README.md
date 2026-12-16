@@ -12,7 +12,7 @@ for a particular video, such as score thresholds, cleanup, and reconditioning.
 Most options in this architecture section were chosen together when the model
 was trained. If a pretrained checkpoint is used, changing the booleans or
 dimensions here may either require matching weights or alter behavior in ways
-the checkpoint was not trained to support. 
+the checkpoint was not trained to support. If you are curious you should absolutly mess with all the things though.
 
 However, I have placed a few safeguards which should help in some if not most cases. Also, the architecture has changed more than a little since I've been working on this as you may have noticed changes to the rope implimention and attention mechanisms. I found some janky shit pulled by Meta in the later, which I removed, and only applies to those of you trying to use FA3. Lastly, sam3 and sam3.1 in native forms are not trainable by us who don't have giant 80gb clusters and for sure not with lora/peft so don't bother with transformers. Converting sam weights directly to bfloat16 or fp16 causes severe numerical instability and mask artifacts.. My guess is because the encoder compounds any error 3x but I don't have the means to test that theory.  Injecting low rank adapters into a few linear layers without properly training the presence head, bipartite matching losses, or negative samples breaks detection or causes catastrophic collapse. most uploads on the HuggingFace are failed runs or quantization conversions.  Transformers integration for sam lacks loss computation.. so peft/lora workflows either fail or produce junk weights.  If you find tuned version be suspect. 
 
