@@ -24,6 +24,7 @@ class PipelineApp:
         self.prompt_var = tk.StringVar(value="agirl")
         self.matanyone_height_var = tk.StringVar(value="1024")
         self.sam3_height_var = tk.StringVar(value="1024")
+        self.num_tracked_objects_var = tk.StringVar(value="1")
         self.segment_length_var = tk.StringVar(value="1")
         self.segment_frames_var = tk.StringVar()
         self.ma_correction_frames_var = tk.StringVar(value="90")
@@ -164,6 +165,7 @@ class PipelineApp:
         self._label_entry(model_row, "Prompt:", self.prompt_var, 24)
         self._label_entry(model_row, "MatAnyone2 height:", self.matanyone_height_var, 8)
         self._label_entry(model_row, "SAM3.1 height:", self.sam3_height_var, 8)
+        self._label_entry(model_row, "Tracked objects:", self.num_tracked_objects_var, 5)
 
         segment_row = ttk.Frame(model_group)
         segment_row.pack(fill="x", pady=2)
@@ -248,11 +250,19 @@ class PipelineApp:
     def _select_full_sbs(self):
         if self.sbs_var.get():
             self.sam3_sbs_var.set(False)
+            if self.num_tracked_objects_var.get().strip() == "1":
+                self.num_tracked_objects_var.set("2")
+        elif not self.sam3_sbs_var.get() and self.num_tracked_objects_var.get().strip() == "2":
+            self.num_tracked_objects_var.set("1")
         self.update_command()
 
     def _select_sam3_sbs(self):
         if self.sam3_sbs_var.get():
             self.sbs_var.set(False)
+            if self.num_tracked_objects_var.get().strip() == "1":
+                self.num_tracked_objects_var.set("2")
+        elif not self.sbs_var.get() and self.num_tracked_objects_var.get().strip() == "2":
+            self.num_tracked_objects_var.set("1")
         self.update_command()
 
     def _entry_row(self, parent, label, variable, width):
@@ -304,6 +314,7 @@ class PipelineApp:
             self.prompt_var,
             self.matanyone_height_var,
             self.sam3_height_var,
+            self.num_tracked_objects_var,
             self.segment_length_var,
             self.segment_frames_var,
             self.ma_correction_frames_var,
@@ -343,6 +354,12 @@ class PipelineApp:
         int_values = (
             ("--matanyone-height", self.matanyone_height_var.get(), 1, "MatAnyone2 height"),
             ("--sam3-height", self.sam3_height_var.get(), 1, "SAM3.1 height"),
+            (
+                "--num-tracked-objects",
+                self.num_tracked_objects_var.get(),
+                1,
+                "Tracked objects",
+            ),
         )
         for flag, raw, minimum, label in int_values:
             value = self._parse_number(raw, int, minimum, label, validate)
