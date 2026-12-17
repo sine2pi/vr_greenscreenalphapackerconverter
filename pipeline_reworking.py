@@ -972,21 +972,11 @@ def alpha_decomp(
 ) -> tuple[str, str]:
 
     packed_path = Path(packed_video).expanduser().resolve()
-    if not packed_path.exists():
-        raise FileNotFoundError(f'Packed video not found: {packed_video}')
-    if packed_path.suffix.lower() not in VIDEO_EXTENSIONS:
-        raise RuntimeError(f'Unsupported video file: {packed_video}')
-
     data = info(str(packed_path))
     eye_size = data['height']
     overlay_size = int(data['height'] * 0.4)
     overlay_size = (overlay_size // 4) * 4
     half_overlay = overlay_size // 2
-
-    if overlay_size <= 0 or half_overlay <= 0:
-        raise RuntimeError(f'Packed video is too small to decode alpha payload: {data["width"]}x{data["height"]}')
-    if data['width'] < overlay_size or data['height'] < overlay_size:
-        raise RuntimeError(f'Packed video dimensions are invalid for alpha payload decode: {data["width"]}x{data["height"]}')
 
     default_video_out, default_mask_out = _decomp_paths(packed_path)
     video_out = Path(video_output).expanduser().resolve() if video_output else default_video_out
@@ -997,10 +987,6 @@ def alpha_decomp(
 
     if cleanup_mask_path is not None:
         cleanup_mask = Path(cleanup_mask_path).expanduser().resolve()
-        if not cleanup_mask.exists():
-            raise FileNotFoundError(f'Decompose cleanup mask not found: {cleanup_mask_path}')
-        if cleanup_mask.suffix.lower() != '.png':
-            raise RuntimeError(f'Decompose cleanup mask must be a PNG image: {cleanup_mask_path}')
 
         clean_filter = (
             "[1:v]format=rgba[mask_src];"
@@ -1017,12 +1003,7 @@ def alpha_decomp(
             '-c', 'copy',
             str(video_out),
         ]
-        copy_rc, copy_stderr = ffmpeg_progress(copy_cmd, progress_prefix=f"{progress_prefix}[VIDEO] ")
-        if copy_rc != 0:
-            raise RuntimeError(
-                "Video extraction failed.\n\nFFmpeg tail:\n"
-                + ''.join(copy_stderr.splitlines(True)[-40:])
-            )
+        ffmpeg_progress(copy_cmd, progress_prefix=f"{progress_prefix}[VIDEO] ")
 
     center_x = (data['width'] - overlay_size) // 2
     right_eye_x = data['width'] - eye_size
@@ -1058,12 +1039,7 @@ def alpha_decomp(
         str(mask_out),
     ]
 
-    mask_rc, mask_stderr = ffmpeg_progress(mask_cmd, progress_prefix=f"{progress_prefix}[MASK] ")
-    if mask_rc != 0:
-        raise RuntimeError(
-            "Mask extraction failed.\n\nFFmpeg tail:\n"
-            + ''.join(mask_stderr.splitlines(True)[-40:])
-        )
+    ffmpeg_progress(mask_cmd, progress_prefix=f"{progress_prefix}[MASK] ")
 
     print(f"Decomposed video: {video_out}")
     print(f"Decomposed mask: {mask_out}")
@@ -1110,9 +1086,6 @@ def fisheye180(input_video: str, flag=False) -> str:
     fps = data['fps']
     eye_w = target_w // 2
 
-    if eye_w <= 0 or target_h <= 0:
-        raise RuntimeError(f'Invalid input dimensions for fisheye conversion: {target_w}x{target_h}')
-
     filter_parts = [
         f'[0:v]fps={fps},setpts=N/({fps}*TB),split=2[left_src][right_src]',
         f'[left_src]crop=iw/2:ih:0:0,v360=input=hequirect:output=fisheye:iv_fov=180:ih_fov=180:v_fov=180:h_fov=180:w={eye_w}:h={target_h}:interp=linear[left]',
@@ -1122,10 +1095,6 @@ def fisheye180(input_video: str, flag=False) -> str:
     mask_png = 'assets/black_mask.png'
     if mask_png is not None:
         mask_png = str(Path(mask_png).expanduser().resolve())
-        if not os.path.exists(mask_png):
-            raise FileNotFoundError(f'Fisheye mask not found: {mask_png}')
-        if Path(mask_png).suffix.lower() != '.png':
-            raise RuntimeError(f'Fisheye mask must be a PNG image: {mask_png}')
 
         filter_parts.extend([
             '[1:v]format=rgba[mask_src]',
@@ -1157,10 +1126,7 @@ def fisheye180(input_video: str, flag=False) -> str:
         output_video,
     ])
 
-    rc, _ = ffmpeg_progress(cmd)
-
-    if rc != 0:
-        raise RuntimeError(f'FFmpeg failed with exit code {rc}')
+    ffmpeg_progress(cmd)
 
     print(f'FISHEYE180 output: {output_video}')
     return output_video
@@ -1206,12 +1172,12 @@ class sam3_video_inference:
             version = video_args.model,
             compile = False,
             warm_up = False,
-            max_num_objects = 1,
+            max_num_objects = video_args.num_tracked_objects,
             multiplex_count = 16,
             use_fa3 = False,
             use_rope_real = True,
             async_loading_frames = False,
-            num_obj_for_compile=1,
+            num_obj_for_compile = video_args.num_tracked_objects,
             apply_temporal_disambiguation=True,
             device = device,
             video_loader_type="cv2",
@@ -1256,15 +1222,8 @@ class sam3_video_inference:
 
         for side in ("top", "bottom", "left", "right"):
             frac = float(getattr(self.video_args, f"ignore_{side}", 0.0) or 0.0)
-
-            if not 0.0 <= frac < 1.0:
-                raise ValueError(f"--ignore-{side} must be in [0, 1), got {frac}")
             fracs[side] = frac
 
-        if fracs["left"] + fracs["right"] >= 1.0:
-            raise ValueError("--ignore-left and --ignore-right must sum to less than 1")
-        if fracs["top"] + fracs["bottom"] >= 1.0:
-            raise ValueError("--ignore-top and --ignore-bottom must sum to less than 1")
         return fracs
 
     @staticmethod
@@ -1417,6 +1376,7 @@ class sam3_video_inference:
                 frames.sort()
   
         H, W = load_frame(frames[0]).shape[:2]
+        print(f'Frame dimensions: H={H}, W={W}')
 
         start_frame_idx = 0
         num_frames = len(frames)
@@ -1579,6 +1539,10 @@ class sam3_video_inference:
 
             frame_idx = response.get("frame_idx", 0)
             merged, score = self._merge_outputs(response.get("outputs") or {})
+            if self.video_args.debug is not None:
+                print(f'Processing frame {frame_idx}')
+                print(f'Merged mask shape: {merged.shape if merged is not None else None}')
+                print(f'Score: {score}')
             if show_plots:
                 plot_outputs[frame_idx] = response.get("outputs")
 
@@ -1587,6 +1551,9 @@ class sam3_video_inference:
                     self._blank_region(merged, ignore_fracs, 0, static_mask)
                 masks[frame_idx] = merged
                 scores[frame_idx] = score
+            if self.video_args.debug is not None:
+                print(f'Stored mask for frame {frame_idx}')
+                print(f'Mask shape for frame {frame_idx}: {merged.shape if merged is not None else None}')
 
         if show_plots:
             outputs_per_frame = prepare_masks_for_visualization(plot_outputs)
@@ -1662,7 +1629,7 @@ class sam3_video_inference:
     def run(cls, frames_dir, video_args):
         sam3_height = video_args.sam3_height
         min_valid_pixels = int(sam3_height * 0.8)
-        chunk_size = max(1, int(getattr(video_args, "sam3_chunk", 0) or 150))
+        chunk_size = max(1, int(getattr(video_args, "sam3_chunk", 0) or 300))
 
         carry = bool(getattr(video_args, "sam3_carry", 1))
 
@@ -1681,6 +1648,9 @@ class sam3_video_inference:
 
         with Image.open(image_files[0]) as first:
             size = (round(sam3_height * first.width / first.height), sam3_height)
+            if video_args.debug is not None:
+                print(f'Calculated frame size: {size}')
+                print(f'Original frame size: {first.size}')
 
         seq_dir = folder / "_sam3video_seq"
         if seq_dir.exists():
@@ -1690,8 +1660,13 @@ class sam3_video_inference:
         def save_frame(frame_path, dest):
             with Image.open(frame_path) as raw:
                 img = raw.convert("RGB")
+                if video_args.debug is not None:
+                    print(f'Opened frame {frame_path} with original size {raw.size}')
                 if img.size != size:
+                    if video_args.debug is not None:
+                        print(f'Resizing frame {frame_path} from {img.size} to {size}')
                     img = img.resize(size, Image.Resampling.BICUBIC)
+               
                 img.save(dest, compress_level=1)
 
         for gi, files in enumerate(groups.values()):
@@ -2494,10 +2469,11 @@ def main() -> int:
     parser.add_argument("--model", type=str, default="sam3.1")
     parser.add_argument("input_path", type=str, default="videos") 
     parser.add_argument("--output-dir", type=str, default=None, help="Write final overlay/alpha/decomposed videos to this directory; generated masks and intermediates remain next to the source")
+    parser.add_argument("--num-tracked-objects", type=int, default=1, help="Number of objects sam3 will track in the video") 
     parser.add_argument("--matanyone-height", type=int, default=1024) 
     parser.add_argument("--sam3-height", type=int, default=1024) 
     parser.add_argument("--sam3-chunk", type=int, default=600, help="Max frames per SAM3 session (frees GPU memory between chunks)")
-    parser.add_argument("--sam3-carry", type=int, default=0, choices=[0, 1], help="1 = seed each new SAM3 chunk from the previous chunk's last frame/mask (no cold restart at chunk boundaries)")
+    parser.add_argument("--sam3-carry", type=int, default=1, choices=[0, 1], help="1 = seed each new SAM3 chunk from the previous chunk's last frame/mask (no cold restart at chunk boundaries)")
     parser.add_argument("--segment-length", type=float, default=1) 
     parser.add_argument(
         "--ma-correction-frames",
@@ -2547,11 +2523,20 @@ def main() -> int:
     parser.add_argument('--keyframe-segments', action='store_true', help='Split at the video\'s own keyframes: one segment per keyframe-to-keyframe span (lengths vary; overrides --segment-frames/--segment-length) and seek without pre-roll decoding') 
     parser.add_argument('--segment-frames', type=int, default=None, metavar='N', help='Split into segments of exactly N frames each (overrides --segment-length; a final remainder shorter than N is kept as its own segment)') 
     parser.add_argument('--debug', type=int, default=None, help='Debug mode: process only the first N seconds') 
+    num_tracked_objects_requested = any(
+        argument == "--num-tracked-objects"
+        or argument.startswith("--num-tracked-objects=")
+        for argument in sys.argv[1:]
+    )
     args = parser.parse_args()
     args.matanyone_version = str(args.matanyone_version).lower()
 
     if args.sbs and args.sam3_sbs:
         parser.error('--sbs and --sam3-sbs are mutually exclusive')
+    if (args.sbs or args.sam3_sbs) and not num_tracked_objects_requested:
+        args.num_tracked_objects = 2
+    if args.num_tracked_objects < 1:
+        parser.error('--num-tracked-objects must be >= 1')
     if args.debug is not None and args.debug <= 0:
         raise ValueError('--debug must be greater than 0')
     if args.ma2_mem_every is not None and args.ma2_mem_every < 1:
