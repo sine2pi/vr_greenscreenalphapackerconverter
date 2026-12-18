@@ -215,7 +215,11 @@ class InferenceCore:
              delete_buffer: bool = True,
              force_permanent: bool = False,
              matting: bool = True,
-             first_frame_pred: bool = False) -> torch.Tensor:
+             first_frame_pred: bool = False,
+             refine_correction: bool = False,
+             correction_sam_weight: float = 0.5,
+             kernel_size: int = 3,
+             ) -> torch.Tensor:
         """
         Take a step with a new incoming image.
         If there is an incoming mask with new objects, we will memorize them.
@@ -278,8 +282,9 @@ class InferenceCore:
         is_mem_frame = ((self.curr_ti - self.last_mem_ti >= self.mem_every) or
                         (mask is not None)) and (not end)
         # segment when there is no input mask or when the input mask is incomplete
-        need_segment = (mask is None) or (self.object_manager.num_obj > 0
-                                          and not self.object_manager.has_all(objects))
+        need_segment = (mask is None) or refine_correction or (
+            self.object_manager.num_obj > 0 and not self.object_manager.has_all(objects)
+        )
         update_sensory = ((self.curr_ti - self.last_mem_ti) in self.stagger_ti) and (not end)
 
         # reinit if it is the first frame for prediction
@@ -304,13 +309,15 @@ class InferenceCore:
 
         # use the input mask if provided
         if mask is not None:
+            predicted_prob_with_bg = pred_prob_with_bg if need_segment else None
+
             # inform the manager of the new objects, and get a list of temporary id
             # temporary ids -- indicates the position of objects in the tensor
             # (starts with 1 due to the background channel)
             corresponding_tmp_ids, _ = self.object_manager.add_new_objects(objects)
 
             mask, _ = pad_divide_by(mask, 16)
-            if need_segment:
+            if need_segment and not refine_correction:
                 # merge predicted mask with the incomplete input mask
                 pred_prob_no_bg = pred_prob_with_bg[1:]
                 # use the mutual exclusivity of segmentation
@@ -347,6 +354,27 @@ class InferenceCore:
             if matting:
                 mask = mask.unsqueeze(0).float() / 255.
                 pred_prob_with_bg = torch.cat([1-mask, mask], 0)
+
+                if refine_correction:
+                    if predicted_prob_with_bg is None:
+                        raise RuntimeError("Correction refinement requires a predicted MatAnyone mask")
+                    if not 0.0 <= correction_sam_weight <= 1.0:
+                        raise ValueError("correction_sam_weight must be between 0 and 1")
+
+                    foreground = pred_prob_with_bg[1:]
+                    predicted_foreground = predicted_prob_with_bg[1:]
+                    pad = kernel_size // 2
+                    k_size = pad * 2 + 1
+                    dilated = F.max_pool2d(
+                        predicted_foreground, kernel_size=k_size, stride=1, padding=pad)
+                    eroded = -F.max_pool2d(
+                        -predicted_foreground, kernel_size=k_size, stride=1, padding=pad)
+                    edge_band = (dilated - eroded).clamp_min(0.0)
+                    refined_foreground = predicted_foreground.lerp(
+                        foreground,
+                        edge_band * correction_sam_weight,
+                    )
+                    pred_prob_with_bg = torch.cat([1.0 - refined_foreground, refined_foreground], 0)
             else:
                 pred_prob_with_bg = aggregate(mask, dim=0)
                 pred_prob_with_bg = torch.softmax(pred_prob_with_bg, dim=0)
