@@ -18,6 +18,8 @@ However, I have placed a few safeguards which should help in some cases. Also, t
 
 The pipeline script selects for probabilities that are suitable for this project's needs and detection of 1 object (the object in the middle of the frame) is default so setting low detection thresholds is ideal since it will only pick 1 in the end anyway. If set higher it might not find anything then you will throw a bucket error. Better it throws the error then produce a video with no mask. If there are more than 1 person in your video change max_num_objects and num_obj_for_compile to however many people you want to track. This will apply to sam3 and sam3.1 video and image. Sam3 considers left and right eye versions of your object as the same object and will track both if you use the right text prompt however you will still need to set max_num_objects=2 num_obj_for_compile=2. Both now default to 2 in sbs mode with overrides now added to ui. 
 
+Overhauled the decoder. This sam3.1 is now a few tokens short of a full stack.
+
 
 ## Terms
 
