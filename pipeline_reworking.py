@@ -504,6 +504,12 @@ def _selected_frames_expr(frame_indices: list[int]) -> str:
 
     return '+'.join(f'eq(n\\,{idx})' for idx in frame_indices)
 
+def _selected_frame_groups_expr(frame_groups: list[list[int]]) -> str:
+    if not frame_groups:
+        raise ValueError("Cannot build a frame selection expression without frame groups")
+
+    return '+'.join(_selected_frames_expr(group) for group in frame_groups)
+
 def extract_seed_frames(
         video_path: str,
         frames_dir: Path,
@@ -515,13 +521,16 @@ def extract_seed_frames(
         correction_frames: int = 0,
 ) -> None:
     anchors = []
+    anchor_groups = []
     for seg in mask_segments:
         start = round(seg.start_time * data['fps'])
         end = round(seg.end_time * data['fps'])
-        anchors.append((seg, 0, start))
+        segment_anchors = [(seg, 0, start)]
         if correction_frames > 0:
             for local_frame in range(correction_frames, end - start, correction_frames):
-                anchors.append((seg, local_frame, start + local_frame))
+                segment_anchors.append((seg, local_frame, start + local_frame))
+        anchors.extend(segment_anchors)
+        anchor_groups.append([source_frame for _, _, source_frame in segment_anchors])
 
     frame_indices = [source_frame for _, _, source_frame in anchors]
     if frame_indices != sorted(frame_indices):
@@ -529,7 +538,7 @@ def extract_seed_frames(
     if len(set(frame_indices)) != len(anchors):
         raise RuntimeError("Multiple segments resolve to the same source frame")
 
-    select_expr = _selected_frames_expr(frame_indices)
+    select_expr = _selected_frame_groups_expr(anchor_groups)
     if sbs:
         output_filter = '[selected]null[output]'
     else:
@@ -2496,7 +2505,7 @@ def main() -> int:
     parser.add_argument("--matanyone-height", type=int, default=1024) 
     parser.add_argument("--sam3-height", type=int, default=1024) 
     parser.add_argument("--sam3-chunk", type=int, default=600, help="Max frames per SAM3 session (frees GPU memory between chunks)")
-    parser.add_argument("--sam3-carry", type=int, default=0, choices=[0, 1], help="1 = seed each new SAM3 chunk from the previous chunk's last frame/mask (no cold restart at chunk boundaries)")
+    parser.add_argument("--sam3-carry", type=int, default=1, choices=[0, 1], help="1 = seed each new SAM3 chunk from the previous chunk's last frame/mask (no cold restart at chunk boundaries)")
     parser.add_argument("--segment-length", type=float, default=1) 
     parser.add_argument(
         "--ma-correction-frames",
@@ -2518,7 +2527,7 @@ def main() -> int:
     parser.add_argument(
         "--ma-correction-sam-weight",
         type=float,
-        default=0.5,
+        default=0.2,
         help="SAM3 weight for blend/refine-edge correction modes (0-1)",
     )
     parser.add_argument("--erode", type=int, default=0) 
@@ -2541,8 +2550,8 @@ def main() -> int:
     parser.add_argument("--sbs", type=_parse_bool_arg, nargs='?', const=True, default=False, help='Process the full side-by-side frame as one SAM3/MatAnyone matte') # pipeline_ui.py
     parser.add_argument('--sam3-sbs', type=_parse_bool_arg, nargs='?', const=True, default=False, help='Run one combined SAM3 seed pass, split the resulting masks, and matte each eye separately (falls back to per-eye SAM3 if the halves disagree)') # pipeline_ui.py
     parser.add_argument('--matanyone-version', type=str, default='v2', choices=['v1', 'v2'], help='Select MatAnyone runtime version')
-    parser.add_argument('--ma2-mem-every', type=int, default=16, help='Override MatAnyone mem_every')
-    parser.add_argument('--ma2-max-mem-frames', type=int, default=32, help='Override MatAnyone memory window in frames (works for v1 and v2)')
+    parser.add_argument('--ma2-mem-every', type=int, default=8, help='Override MatAnyone mem_every')
+    parser.add_argument('--ma2-max-mem-frames', type=int, default=16, help='Override MatAnyone memory window in frames (works for v1 and v2)')
     parser.add_argument('--ma2-use-long-term', type=str, default='off', choices=['auto', 'on', 'off'], help='Override MatAnyone long-term memory ')
     parser.add_argument('--overlay-color', type=str, default='0x00ff00', help='Background color for overlay (use 0x00ff00 for pure green)') 
     parser.add_argument('--overlay-mask', type=str, default=None, help='Write a composited video with a provided mask over the original source') 
@@ -2552,7 +2561,7 @@ def main() -> int:
     parser.add_argument('--save-mask', type=bool, default=False, help='Deprecated, ignored: the matte is always written as an HEVC mp4 next to the source (<name>_mask.mp4)')
     parser.add_argument('--alpha', type=bool, default=False, help='Run alpha packer instead of overlay. --alpha <true|false>') 
     parser.add_argument('--all', type=bool, default=False, help='Run alpha packer and overlay. --all <true|false>') 
-    parser.add_argument('--alpha-erode', type=float, default=0, help='Alpha pack matte choke, normalized to a 1024px payload (0 = off)') 
+    parser.add_argument('--alpha-erode', type=int, default=0, help='Alpha pack matte choke, normalized to a 1024px payload (0 = off)') 
     parser.add_argument('--alpha-blur', type=float, default=0, help='Alpha pack matte feather, normalized to a 1024px payload (0 = off)') 
     parser.add_argument('--alpha-contrast', type=float, default=1.0, help='Alpha pack matte contrast (1.0 = off)') 
     parser.add_argument('--alpha-gamma', type=float, default=1.0, help='Alpha pack matte gamma (1.0 = off)') 
