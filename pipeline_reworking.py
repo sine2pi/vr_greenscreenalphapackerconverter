@@ -1978,6 +1978,40 @@ def gen_erosion(alpha: torch.Tensor, min_kernel_size: int, max_kernel_size: int)
     kernel_size = random.randint(min_kernel_size, max_kernel_size)
     return _soft_morphology(alpha, kernel_size, dilation=False)
 
+def _reset_refine_edge_mask(
+        previous_prob: torch.Tensor,
+        correction_mask: torch.Tensor,
+        correction_sam_weight: float,
+        kernel_size: int = 3,
+) -> torch.Tensor:
+    previous_prob = previous_prob.to(
+        device=correction_mask.device,
+        dtype=correction_mask.dtype,
+    ).clamp(0.0, 1.0)
+    sam_prob = (correction_mask / 255.0).clamp(0.0, 1.0)
+    if previous_prob.ndim == 2:
+        previous_prob = previous_prob.unsqueeze(0)
+    if sam_prob.ndim == 2:
+        sam_prob = sam_prob.unsqueeze(0)
+    if previous_prob.shape != sam_prob.shape:
+        raise RuntimeError(
+            f"Correction mask shape {tuple(sam_prob.shape)} does not match "
+            f"the previous MatAnyone mask shape {tuple(previous_prob.shape)}"
+        )
+
+    pad = kernel_size // 2
+    def edge_band(mask_prob: torch.Tensor) -> torch.Tensor:
+        batched = mask_prob.unsqueeze(0)
+        dilated = F.max_pool2d(batched, kernel_size, stride=1, padding=pad)
+        eroded = -F.max_pool2d(-batched, kernel_size, stride=1, padding=pad)
+        return ((dilated - eroded).squeeze(0) > 0).to(mask_prob.dtype)
+
+    # Include both boundaries so a SAM3 contraction or expansion gets smoothed.
+    edge = torch.maximum(edge_band(previous_prob), edge_band(sam_prob))
+    smoothed_edge = previous_prob.lerp(sam_prob, correction_sam_weight)
+    blended = edge * smoothed_edge + (1.0 - edge) * sam_prob
+    return blended.squeeze(0).mul(255.0)
+
 def _matanyone_crop_box(h, w, fracs, static, mult=16):
     ignore = np.zeros((h, w), dtype=bool)
     sam3_video_inference._blank_region(ignore, fracs, True, static)
@@ -2086,13 +2120,20 @@ def _matanyone_process_segment(
             local_frame = ti - n_warmup
             if local_frame > 0 and local_frame in correction_masks:
                 previous_prob = processor.last_mask.squeeze(0)
+                correction_mask = correction_masks[local_frame]
                 if correction_mode != "retain-memory":
                     if correction_mode != "refine-edge":
                         processor.clear_non_permanent_memory()
                         processor.memory.clear_sensory_memory()
+                if correction_mode == "reset-refine-edge":
+                    correction_mask = _reset_refine_edge_mask(
+                        previous_prob,
+                        correction_mask,
+                        correction_sam_weight,
+                    )
                 output_prob = processor.step(
                     image,
-                    correction_masks[local_frame],
+                    correction_mask,
                     objects=objects,
                     refine_correction=correction_mode == "refine-edge",
                     correction_sam_weight=correction_sam_weight,
@@ -2516,19 +2557,27 @@ def main() -> int:
     )
     parser.add_argument(
         "--ma-correction-mode",
-        default="refine-edge",
-        choices=["reset", "retain-memory", "blend", "repredict", "refine-edge"],
+        default="reset-refine-edge",
+        choices=[
+            "reset",
+            "retain-memory",
+            "blend",
+            "repredict",
+            "refine-edge",
+            "reset-refine-edge",
+        ],
         help=(
             "Experimental correction strategy: reset clears non-permanent and sensory memory, "
             "retain-memory keeps it, blend mixes SAM3 with the prior MatAnyone mask, repredict "
-            "segments the same frame again, and refine-edge blends only a 3x3 SAM3 edge band"
+            "segments the same frame again, refine-edge blends only a 3x3 SAM3 edge band, and "
+            "reset-refine-edge uses SAM3 throughout while smoothing the 3x3 edge before resetting memory"
         ),
     )
     parser.add_argument(
         "--ma-correction-sam-weight",
         type=float,
-        default=0.2,
-        help="SAM3 weight for blend/refine-edge correction modes (0-1)",
+        default=0.6,
+        help="SAM3 weight for blend/refine-edge/reset-refine-edge correction modes (0-1)",
     )
     parser.add_argument("--erode", type=int, default=0) 
     parser.add_argument("--dilate", type=int, default=0) 
@@ -2550,8 +2599,8 @@ def main() -> int:
     parser.add_argument("--sbs", type=_parse_bool_arg, nargs='?', const=True, default=False, help='Process the full side-by-side frame as one SAM3/MatAnyone matte') # pipeline_ui.py
     parser.add_argument('--sam3-sbs', type=_parse_bool_arg, nargs='?', const=True, default=False, help='Run one combined SAM3 seed pass, split the resulting masks, and matte each eye separately (falls back to per-eye SAM3 if the halves disagree)') # pipeline_ui.py
     parser.add_argument('--matanyone-version', type=str, default='v2', choices=['v1', 'v2'], help='Select MatAnyone runtime version')
-    parser.add_argument('--ma2-mem-every', type=int, default=8, help='Override MatAnyone mem_every')
-    parser.add_argument('--ma2-max-mem-frames', type=int, default=16, help='Override MatAnyone memory window in frames (works for v1 and v2)')
+    parser.add_argument('--ma2-mem-every', type=int, default=4, help='Override MatAnyone mem_every')
+    parser.add_argument('--ma2-max-mem-frames', type=int, default=5, help='Override MatAnyone memory window in frames (works for v1 and v2)')
     parser.add_argument('--ma2-use-long-term', type=str, default='off', choices=['auto', 'on', 'off'], help='Override MatAnyone long-term memory ')
     parser.add_argument('--overlay-color', type=str, default='0x00ff00', help='Background color for overlay (use 0x00ff00 for pure green)') 
     parser.add_argument('--overlay-mask', type=str, default=None, help='Write a composited video with a provided mask over the original source') 

@@ -27,21 +27,23 @@ class PipelineApp:
         self.num_tracked_objects_var = tk.StringVar(value="1")
         self.segment_length_var = tk.StringVar(value="1")
         self.segment_frames_var = tk.StringVar()
-        self.ma_correction_frames_var = tk.StringVar(value="90")
+        self.ma_correction_frames_var = tk.StringVar(value="30")
+        self.ma_correction_mode_var = tk.StringVar(value="reset")
+        self.ma_correction_sam_weight_var = tk.StringVar(value="0.7")
         self.debug_var = tk.StringVar()
-        self.ignore_top_var = tk.StringVar(value="0.0")
-        self.ignore_bottom_var = tk.StringVar(value="0.0")
-        self.ignore_left_var = tk.StringVar(value="0.0")
-        self.ignore_right_var = tk.StringVar(value="0.0")
+        self.ignore_top_var = tk.StringVar(value="0.1")
+        self.ignore_bottom_var = tk.StringVar(value="0.1")
+        self.ignore_left_var = tk.StringVar(value="0.1")
+        self.ignore_right_var = tk.StringVar(value="0.1")
         self.overlay_color_var = tk.StringVar(value="0x00ff00")
-        self.erode_var = tk.StringVar(value="0.0")
+        self.erode_var = tk.StringVar(value="0")
         self.dilate_var = tk.StringVar(value="0")
         self.add_box_var = tk.BooleanVar(value=False)
         self.sub_box_var = tk.BooleanVar(value=False)
         self.show_plots_var = tk.BooleanVar(value=False)
         self.sbs_var = tk.BooleanVar(value=False)
         self.sam3_sbs_var = tk.BooleanVar(value=False)
-        self.alpha_erode_var = tk.StringVar(value="0.0")
+        self.alpha_erode_var = tk.StringVar(value="0")
         self.alpha_blur_var = tk.StringVar(value="0.0")
         self.alpha_contrast_var = tk.StringVar(value="1.0")
         self.alpha_gamma_var = tk.StringVar(value="1.0")
@@ -173,6 +175,29 @@ class PipelineApp:
         self._label_entry(segment_row, "Segment frames (optional):", self.segment_frames_var, 8)
         self._label_entry(segment_row, "MatAnyone correction frames:", self.ma_correction_frames_var, 8)
         self._label_entry(segment_row, "Debug seconds (optional):", self.debug_var, 8)
+        correction_row = ttk.Frame(model_group)
+        correction_row.pack(fill="x", pady=2)
+        ttk.Label(correction_row, text="Correction mode:", anchor="w").pack(side="left")
+        ttk.Combobox(
+            correction_row,
+            textvariable=self.ma_correction_mode_var,
+            values=(
+                "reset",
+                "retain-memory",
+                "blend",
+                "repredict",
+                "refine-edge",
+                "reset-refine-edge",
+            ),
+            state="readonly",
+            width=20,
+        ).pack(side="left", padx=4)
+        self._label_entry(
+            correction_row,
+            "SAM3 correction weight:",
+            self.ma_correction_sam_weight_var,
+            8,
+        )
         ttk.Checkbutton(
             model_group,
             text="Split on keyframes (overrides segment seconds/frames)",
@@ -318,6 +343,8 @@ class PipelineApp:
             self.segment_length_var,
             self.segment_frames_var,
             self.ma_correction_frames_var,
+            self.ma_correction_mode_var,
+            self.ma_correction_sam_weight_var,
             self.debug_var,
             self.ignore_top_var,
             self.ignore_bottom_var,
@@ -401,6 +428,19 @@ class PipelineApp:
                 )
                 if value is not None:
                     command.extend([flag, str(value)])
+
+        command.extend(["--ma-correction-mode", self.ma_correction_mode_var.get()])
+        correction_sam_weight = self._parse_number(
+            self.ma_correction_sam_weight_var.get(),
+            float,
+            0.0,
+            "SAM3 correction weight",
+            validate,
+        )
+        if correction_sam_weight is not None:
+            if validate and correction_sam_weight > 1.0:
+                raise ValueError("SAM3 correction weight must be between 0 and 1.")
+            command.extend(["--ma-correction-sam-weight", str(correction_sam_weight)])
 
         for flag, raw, label in (
             ("--ignore-top", self.ignore_top_var.get(), "Top fraction"),
