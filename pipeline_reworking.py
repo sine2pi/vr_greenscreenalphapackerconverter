@@ -508,7 +508,10 @@ def _selected_frame_groups_expr(frame_groups: list[list[int]]) -> str:
     if not frame_groups:
         raise ValueError("Cannot build a frame selection expression without frame groups")
 
-    return '+'.join(_selected_frames_expr(group) for group in frame_groups)
+    frame_indices = [frame for group in frame_groups for frame in group]
+    global_expr = _selected_frames_expr(frame_indices)
+    grouped_expr = '+'.join(_selected_frames_expr(group) for group in frame_groups)
+    return min((global_expr, grouped_expr), key=len)
 
 def extract_seed_frames(
         video_path: str,
@@ -1417,7 +1420,7 @@ class sam3_video_inference:
         # self.blank_ignored(session_id)
 
         if add_box and not sub_box:
-            boxes = np.array([[W  * 0.3, H * 0.3, W  * 0.7, H * 0.7]])
+            boxes = np.array([[W  * 0.1, H * 0.1, W  * 0.8, H * 0.8]])
             labels = np.array([1])
             boxes = torch.tensor(
                 self.abs_to_rel_coords(boxes, W, H, coord_type="box"),
@@ -1427,7 +1430,7 @@ class sam3_video_inference:
             print(f'add_box: {boxes=}, {labels=}')
 
         if sub_box and not add_box:
-            boxes = np.array([[0, H * 0.9, W, H * 0.1]])
+            boxes = np.array([[0, H * 0.8, W, H * 0.2]])
             labels = np.array([0])
             boxes = torch.tensor(
                 self.abs_to_rel_coords(boxes, W, H, coord_type="box"),
@@ -1728,11 +1731,20 @@ class sam3_video_inference:
                 print(f"Filled {filled_count} missing/weak SAM3 masks using temporal soft-mask interpolation")
 
             for frame_path, soft_mask in zip(files, filled_masks):
-                alpha = ((soft_mask - 0.5) * 10.0 + 0.5).clamp(0.0, 1.0).mul(255).to(torch.uint8).numpy()
+                # alpha = ((soft_mask - 0.5) * 10.0 + 0.5).clamp(0.0, 1.0).mul(255).to(torch.uint8).numpy()
+
+                alpha = (
+                    soft_mask.clamp(0.0, 1.0)
+                    .mul(255.0)
+                    .round()
+                    .to(torch.uint8)
+                    .numpy()
+                )
+
                 Image.fromarray(alpha, mode="L").save(frame_path.with_name(f"{frame_path.stem}_mask.png"))
 
                 # Image.fromarray(alpha, mode="L").filter(
-                #     ImageFilter.GaussianBlur(radius=1.5)
+                #     ImageFilter.GaussianBlur(radius=1.0)
                 # ).save(frame_path.with_name(f"{frame_path.stem}_mask.png"))
 
             # for frame_path, soft_mask in zip(files, filled_masks):
@@ -1979,24 +1991,24 @@ def gen_erosion(alpha: torch.Tensor, min_kernel_size: int, max_kernel_size: int)
     return _soft_morphology(alpha, kernel_size, dilation=False)
 
 def _reset_refine_edge_mask(
-        previous_prob: torch.Tensor,
+        predicted_prob: torch.Tensor,
         correction_mask: torch.Tensor,
         correction_sam_weight: float,
         kernel_size: int = 3,
 ) -> torch.Tensor:
-    previous_prob = previous_prob.to(
+    predicted_prob = predicted_prob.to(
         device=correction_mask.device,
         dtype=correction_mask.dtype,
     ).clamp(0.0, 1.0)
     sam_prob = (correction_mask / 255.0).clamp(0.0, 1.0)
-    if previous_prob.ndim == 2:
-        previous_prob = previous_prob.unsqueeze(0)
+    if predicted_prob.ndim == 2:
+        predicted_prob = predicted_prob.unsqueeze(0)
     if sam_prob.ndim == 2:
         sam_prob = sam_prob.unsqueeze(0)
-    if previous_prob.shape != sam_prob.shape:
+    if predicted_prob.shape != sam_prob.shape:
         raise RuntimeError(
             f"Correction mask shape {tuple(sam_prob.shape)} does not match "
-            f"the previous MatAnyone mask shape {tuple(previous_prob.shape)}"
+            f"the MatAnyone prediction shape {tuple(predicted_prob.shape)}"
         )
 
     pad = kernel_size // 2
@@ -2007,8 +2019,8 @@ def _reset_refine_edge_mask(
         return ((dilated - eroded).squeeze(0) > 0).to(mask_prob.dtype)
 
     # Include both boundaries so a SAM3 contraction or expansion gets smoothed.
-    edge = torch.maximum(edge_band(previous_prob), edge_band(sam_prob))
-    smoothed_edge = previous_prob.lerp(sam_prob, correction_sam_weight)
+    edge = torch.maximum(edge_band(predicted_prob), edge_band(sam_prob))
+    smoothed_edge = predicted_prob.lerp(sam_prob, correction_sam_weight)
     blended = edge * smoothed_edge + (1.0 - edge) * sam_prob
     return blended.squeeze(0).mul(255.0)
 
@@ -2121,16 +2133,17 @@ def _matanyone_process_segment(
             if local_frame > 0 and local_frame in correction_masks:
                 previous_prob = processor.last_mask.squeeze(0)
                 correction_mask = correction_masks[local_frame]
+                if correction_mode == "reset-refine-edge":
+                    predicted_prob = processor.step(image)[1:]
+                    correction_mask = _reset_refine_edge_mask(
+                        predicted_prob,
+                        correction_mask,
+                        correction_sam_weight,
+                    )
                 if correction_mode != "retain-memory":
                     if correction_mode != "refine-edge":
                         processor.clear_non_permanent_memory()
                         processor.memory.clear_sensory_memory()
-                if correction_mode == "reset-refine-edge":
-                    correction_mask = _reset_refine_edge_mask(
-                        previous_prob,
-                        correction_mask,
-                        correction_sam_weight,
-                    )
                 output_prob = processor.step(
                     image,
                     correction_mask,
@@ -2545,7 +2558,7 @@ def main() -> int:
     parser.add_argument("--num-tracked-objects", type=int, default=1, help="Number of objects sam3 will track in the video") 
     parser.add_argument("--matanyone-height", type=int, default=1024) 
     parser.add_argument("--sam3-height", type=int, default=1024) 
-    parser.add_argument("--sam3-chunk", type=int, default=600, help="Max frames per SAM3 session (frees GPU memory between chunks)")
+    parser.add_argument("--sam3-chunk", type=int, default=300, help="Max frames per SAM3 session (frees GPU memory between chunks)")
     parser.add_argument("--sam3-carry", type=int, default=1, choices=[0, 1], help="1 = seed each new SAM3 chunk from the previous chunk's last frame/mask (no cold restart at chunk boundaries)")
     parser.add_argument("--segment-length", type=float, default=1) 
     parser.add_argument(
@@ -2576,7 +2589,7 @@ def main() -> int:
     parser.add_argument(
         "--ma-correction-sam-weight",
         type=float,
-        default=0.6,
+        default=0.5,
         help="SAM3 weight for blend/refine-edge/reset-refine-edge correction modes (0-1)",
     )
     parser.add_argument("--erode", type=int, default=0) 
@@ -2599,8 +2612,8 @@ def main() -> int:
     parser.add_argument("--sbs", type=_parse_bool_arg, nargs='?', const=True, default=False, help='Process the full side-by-side frame as one SAM3/MatAnyone matte') # pipeline_ui.py
     parser.add_argument('--sam3-sbs', type=_parse_bool_arg, nargs='?', const=True, default=False, help='Run one combined SAM3 seed pass, split the resulting masks, and matte each eye separately (falls back to per-eye SAM3 if the halves disagree)') # pipeline_ui.py
     parser.add_argument('--matanyone-version', type=str, default='v2', choices=['v1', 'v2'], help='Select MatAnyone runtime version')
-    parser.add_argument('--ma2-mem-every', type=int, default=4, help='Override MatAnyone mem_every')
-    parser.add_argument('--ma2-max-mem-frames', type=int, default=5, help='Override MatAnyone memory window in frames (works for v1 and v2)')
+    parser.add_argument('--ma2-mem-every', type=int, default=6, help='Override MatAnyone mem_every')
+    parser.add_argument('--ma2-max-mem-frames', type=int, default=6, help='Override MatAnyone memory window in frames (works for v1 and v2)')
     parser.add_argument('--ma2-use-long-term', type=str, default='off', choices=['auto', 'on', 'off'], help='Override MatAnyone long-term memory ')
     parser.add_argument('--overlay-color', type=str, default='0x00ff00', help='Background color for overlay (use 0x00ff00 for pure green)') 
     parser.add_argument('--overlay-mask', type=str, default=None, help='Write a composited video with a provided mask over the original source') 
